@@ -1,0 +1,64 @@
+{
+  "expo": {
+    "name": "Cafe App",
+    "slug": "cafe",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "icon": "./assets/icon.png",
+    "splash": {
+      "image": "./assets/icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#14A800"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "2e8396d1-7bea-451a-9877-9ba73cca9169"
+      }
+    },
+    "assetBundlePatterns": [
+      "**/*"
+    ],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.cafeapp",
+      "config": {},
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "Cafe App needs your location to show nearby restaurants and track deliveries.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "Cafe App needs your location in the background to update live delivery status.",
+        "NSLocationAlwaysUsageDescription": "Cafe App keeps customers updated while deliveries are on the way."
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/icon.png",
+        "backgroundColor": "#14A800"
+      },
+      "package": "com.cafeapp",
+      "permissions": [
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION",
+        "CAMERA"
+      ]
+    },
+    "web": {
+      "favicon": "./assets/icon.png"
+    },
+    "plugins": [
+      [
+        "expo-notifications",
+        {
+          "color": "#14A800"
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "Allow $(PRODUCT_NAME) to use your location to track deliveries."
+        }
+      ]
+    ],
+    "sdkVersion": "54.0.0"
+  }
+}
