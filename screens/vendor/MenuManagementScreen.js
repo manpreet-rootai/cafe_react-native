@@ -131,6 +131,12 @@ const MenuManagementScreen = ({ navigation }) => {
             />
           </View>
           <Text style={styles.itemPrice}>${item.price.toFixed(2)}</Text>
+          <View style={styles.itemRatingRow}>
+            <Ionicons name="star" size={14} color="#FFB800" />
+            <Text style={styles.itemRating}>
+              {item.rating ? item.rating.toFixed(1) : 'N/A'} ({item.ratingCount || 0})
+            </Text>
+          </View>
           <Text style={styles.itemCategory}>
             {item.categoryName || item.category || 'Uncategorized'}
           </Text>
@@ -406,6 +412,18 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: COLORS.primary,
     fontWeight: '700',
+  },
+  itemRatingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 4,
+    marginBottom: 4,
+  },
+  itemRating: {
+    fontSize: 13,
+    color: COLORS.gray700,
+    fontWeight: '600',
   },
   itemCategory: {
     fontSize: 13,

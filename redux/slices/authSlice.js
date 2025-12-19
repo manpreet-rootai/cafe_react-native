@@ -1,5 +1,5 @@
 import { createSlice, createAsyncThunk } from '@reduxjs/toolkit';
-import api from '../../config/api';
+import api, { applyAuthorizationHeader } from '../../config/api';
 import * as SecureStore from 'expo-secure-store';
 
 // Async thunks
@@ -34,6 +34,7 @@ export const login = createAsyncThunk(
       const response = await api.post('/auth/login', credentials);
       await SecureStore.setItemAsync('token', response.data.token);
       await SecureStore.setItemAsync('user', JSON.stringify(response.data.user));
+      applyAuthorizationHeader(response.data.token);
       return response.data;
     } catch (error) {
       // Better error handling
@@ -69,6 +70,7 @@ export const logout = createAsyncThunk(
   async () => {
     await SecureStore.deleteItemAsync('token');
     await SecureStore.deleteItemAsync('user');
+    applyAuthorizationHeader(null);
   }
 );
 
@@ -173,4 +175,3 @@ const authSlice = createSlice({
 
 export const { setCredentials, clearError, setAuthReady } = authSlice.actions;
 export default authSlice.reducer;
-

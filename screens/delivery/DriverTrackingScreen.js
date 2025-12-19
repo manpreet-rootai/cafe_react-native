@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import {
   View,
   Text,
@@ -7,8 +7,11 @@ import {
   ActivityIndicator,
   Alert,
   Platform,
+  Linking,
+  ScrollView,
+  Dimensions,
 } from 'react-native';
-import MapView, { Marker, Polyline } from 'react-native-maps';
+import MapView, { Marker, Polyline, AnimatedRegion, PROVIDER_GOOGLE } from 'react-native-maps';
 import { useDispatch, useSelector } from 'react-redux';
 import { fetchOrder, updateOrderStatus } from '../../redux/slices/orderSlice';
 import { updateDeliveryLocation } from '../../redux/slices/deliverySlice';
@@ -18,6 +21,35 @@ import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import locationTrackingService from '../../services/locationTrackingService';
 import { getRouteBetweenPoints } from '../../services/directions';
+import { decodePolyline } from '../../services/directions';
+import TurnByTurnBanner from '../../components/TurnByTurnBanner';
+import { SafeAreaView } from 'react-native-safe-area-context';
+
+const MAP_HEIGHT = Dimensions.get('window').height * 0.45;
+const STATUS_STEPS = ['pending', 'accepted', 'preparing', 'ready', 'out_for_delivery', 'delivered'];
+
+const getDeliveryProgress = (status) => {
+  const index = STATUS_STEPS.indexOf(status);
+  if (index === -1) return 0;
+  return ((index + 1) / STATUS_STEPS.length) * 100;
+};
+
+const formatStatusLabel = (status) => {
+  switch (status) {
+    case 'out_for_delivery':
+      return 'On the way';
+    case 'ready':
+      return 'Pickup ready';
+    case 'delivered':
+      return 'Delivered';
+    case 'preparing':
+      return 'Preparing';
+    case 'accepted':
+      return 'Accepted';
+    default:
+      return 'Pending';
+  }
+};
 
 const DriverTrackingScreen = ({ route, navigation }) => {
   // Safe navigation params access
@@ -29,10 +61,19 @@ const DriverTrackingScreen = ({ route, navigation }) => {
   const [customerLocation, setCustomerLocation] = useState(null);
   const [isTracking, setIsTracking] = useState(false);
   const [socketConnected, setSocketConnected] = useState(false);
-  const [trackingStatus, setTrackingStatus] = useState(null);
   const [routeToCustomer, setRouteToCustomer] = useState(null);
   const [routeToRestaurant, setRouteToRestaurant] = useState(null);
+  const [routeWarning, setRouteWarning] = useState(null);
+  const [currentInstruction, setCurrentInstruction] = useState(null);
   const mapRef = useRef(null);
+  const driverAnimatedRegion = useRef(
+    new AnimatedRegion({
+      latitude: 28.6139,
+      longitude: 77.2090,
+      latitudeDelta: 0.01,
+      longitudeDelta: 0.01,
+    })
+  ).current;
   const locationSyncRef = useRef(Date.now());
   const routeCacheRef = useRef({
     customerKey: null,
@@ -40,6 +81,61 @@ const DriverTrackingScreen = ({ route, navigation }) => {
   });
 
   const [userFetchAttempted, setUserFetchAttempted] = useState(false);
+
+  const customerDetails = useMemo(() => {
+    if (!currentOrder) {
+      return {
+        name: 'Customer',
+        phone: '',
+        address: 'Address not available',
+      };
+    }
+    const userObject = typeof currentOrder.userId === 'object' ? currentOrder.userId : null;
+    return {
+      name: userObject?.name || currentOrder.customerName || 'Customer',
+      phone: currentOrder.deliveryPhone || userObject?.phone || '',
+      address:
+        currentOrder.deliveryAddress ||
+        currentOrder.deliveryLocation?.address ||
+        userObject?.address ||
+        'Address not available',
+    };
+  }, [currentOrder]);
+
+  const handleCallCustomer = useCallback(() => {
+    if (!customerDetails.phone) {
+      Alert.alert('Unavailable', 'Customer phone number is not available yet.');
+      return;
+    }
+    const phoneNumber = customerDetails.phone.replace(/[^0-9+]/g, '');
+    Linking.openURL(`tel:${phoneNumber}`).catch(() => {
+      Alert.alert('Error', 'Unable to initiate the phone call from this device.');
+    });
+  }, [customerDetails.phone]);
+
+  const handleOpenChat = useCallback(() => {
+    const customerObject = typeof currentOrder?.userId === 'object' ? currentOrder.userId : null;
+    const customerId = customerObject?._id || customerObject?.id || currentOrder?.userId;
+    if (!currentOrder?._id || !customerId) {
+      Alert.alert('Unavailable', 'Cannot open chat for this order right now.');
+      return;
+    }
+    
+    const customerPhone = customerDetails.phone || customerObject?.phone || null;
+    console.log('💬 Opening chat with customer:', { 
+      customerName: customerDetails.name,
+      customerPhone,
+      customerImage: customerObject?.profilePicture
+    });
+    
+    navigation.navigate('Chat', {
+      orderId: currentOrder._id,
+      customerName: customerDetails.name,
+      customerImage: customerObject?.profilePicture || null,
+      customerId,
+      customerPhone,
+    });
+  }, [currentOrder?._id, currentOrder?.userId, customerDetails.name, customerDetails.phone, navigation]);
 
   useEffect(() => {
     // Wait for auth to be initialized
@@ -78,10 +174,9 @@ const DriverTrackingScreen = ({ route, navigation }) => {
       stopTracking();
       const socket = getSocket();
       if (socket) {
-        socket.off('updateCustomerLocation');
-        socket.off('send_location_to_delivery_partner');
         socket.off('connect');
         socket.off('disconnect');
+        socket.off('orderRouteUpdated');
       }
     };
   }, [orderId, initialized, dispatch]);
@@ -109,8 +204,6 @@ const DriverTrackingScreen = ({ route, navigation }) => {
       return;
     }
 
-    // Join room will be handled by separate effect when user._id is available
-
     socket.on('connect', () => {
       setSocketConnected(true);
       console.log('✅ Socket connected for driver tracking');
@@ -127,18 +220,71 @@ const DriverTrackingScreen = ({ route, navigation }) => {
       console.log('Socket disconnected');
     });
 
-    // Listen for customer location updates
-    const handleCustomerLocation = (data) => {
-      if (data.orderId === orderId && data.location) {
-        setCustomerLocation({
-          latitude: data.location.latitude,
-          longitude: data.location.longitude,
-        });
-      }
-    };
+    // Listen to server-provided route updates (emitted per-order when route changes)
+    socket.on('orderRouteUpdated', (data) => {
+      console.debug && console.debug('socket: orderRouteUpdated (driver)', { orderId, hasPolyline: !!data?.polyline, coordsCount: data?.coordinates?.length || 0 });
+      try {
+        if (!data || (data.orderId && data.orderId !== orderId)) return;
 
-    socket.on('updateCustomerLocation', handleCustomerLocation);
-    socket.on('send_location_to_delivery_partner', handleCustomerLocation);
+        // Server now sends only { polyline, duration, distance }. Decode polyline to coordinates.
+        const route = {
+          coordinates: [],
+          distanceText: data.distance || null,
+          durationText: data.duration || null,
+          polyline: data.polyline || null,
+          steps: data.steps || [],
+        };
+
+        if (Array.isArray(data.coordinates) && data.coordinates.length) {
+          route.coordinates = data.coordinates.map((p) => ({ latitude: p.latitude, longitude: p.longitude }));
+        } else if (data.polyline) {
+          try {
+            route.coordinates = decodePolyline(data.polyline);
+          } catch (err) {
+            // leave coordinates empty if decode fails
+          }
+        
+        }
+
+        // If order is out_for_delivery we consider this driver->customer route
+        if (currentOrder?.status === 'out_for_delivery') {
+          const isRealRoute = (route.polyline && route.polyline.length) || (route.coordinates && route.coordinates.length > 2);
+          if (isRealRoute) {
+            setRouteToCustomer(route);
+            setRouteWarning(data.warning || null);
+            // Auto-fit map to route for better driver experience
+            if (mapRef.current && route.coordinates?.length > 2) {
+              try {
+                mapRef.current.fitToCoordinates(route.coordinates, {
+                  edgePadding: { top: 80, right: 60, bottom: 200, left: 60 },
+                  animated: true,
+                });
+              } catch (e) {
+                // Ignore if map not ready
+              }
+            }
+          }
+        } else {
+          // otherwise it's driver->restaurant route
+          const isRealRoute = (route.polyline && route.polyline.length) || (route.coordinates && route.coordinates.length > 2);
+          if (isRealRoute) {
+            setRouteToRestaurant(route);
+            setRouteWarning(data.warning || null);
+            if (mapRef.current && route.coordinates?.length > 2) {
+              try {
+                mapRef.current.fitToCoordinates(route.coordinates, {
+                  edgePadding: { top: 80, right: 60, bottom: 200, left: 60 },
+                  animated: true,
+                });
+              } catch (e) {}
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('Failed to process orderRouteUpdated:', err);
+      }
+    });
+
   };
 
   const requestLocationPermission = async () => {
@@ -201,7 +347,6 @@ const DriverTrackingScreen = ({ route, navigation }) => {
         orderId: orderId,
         onLocationUpdate: (locationData) => {
           setCurrentLocation(locationData);
-          setTrackingStatus(locationTrackingService.getStatus());
 
           // Update Redux state periodically
           if (Date.now() - locationSyncRef.current > 15000) {
@@ -234,9 +379,7 @@ const DriverTrackingScreen = ({ route, navigation }) => {
       } else {
         // Update status periodically
         const statusInterval = setInterval(() => {
-          if (isTracking) {
-            setTrackingStatus(locationTrackingService.getStatus());
-          } else {
+          if (!isTracking) {
             clearInterval(statusInterval);
           }
         }, 2000);
@@ -251,8 +394,50 @@ const DriverTrackingScreen = ({ route, navigation }) => {
   const stopTracking = async () => {
     await locationTrackingService.stopTracking();
     setIsTracking(false);
-    setTrackingStatus(null);
   };
+
+  useEffect(() => {
+    if (!currentLocation) {
+      return;
+    }
+
+    driverAnimatedRegion.timing({
+      latitude: currentLocation.latitude,
+      longitude: currentLocation.longitude,
+      duration: 1000,
+      useNativeDriver: false,
+    }).start();
+
+    // Update current instruction based on location
+    if (currentLocation && routeToCustomer?.steps?.length) {
+      const activeRoute = currentOrder?.status === 'out_for_delivery' ? routeToCustomer : routeToRestaurant;
+      if (activeRoute?.steps?.length) {
+        // Find the closest step to current location
+        let closestStep = activeRoute.steps[0];
+        let minDistance = Infinity;
+
+        activeRoute.steps.forEach((step) => {
+          if (step.startLocation) {
+            const distance = Math.sqrt(
+              Math.pow(currentLocation.latitude - step.startLocation.latitude, 2) +
+              Math.pow(currentLocation.longitude - step.startLocation.longitude, 2)
+            );
+            if (distance < minDistance) {
+              minDistance = distance;
+              closestStep = step;
+            }
+          }
+        });
+
+        if (closestStep && minDistance < 0.01) { // Within ~1km
+          setCurrentInstruction({
+            instruction: closestStep.instruction || 'Continue straight',
+            distance: closestStep.distance || '',
+          });
+        }
+      }
+    }
+  }, [currentLocation?.latitude, currentLocation?.longitude, driverAnimatedRegion, routeToCustomer, routeToRestaurant, currentOrder?.status]);
 
   // Auto-start tracking when order is out for delivery and user is loaded
   useEffect(() => {
@@ -311,7 +496,9 @@ const DriverTrackingScreen = ({ route, navigation }) => {
     const fetchRoute = async () => {
       const route = await getRouteBetweenPoints(origin, destination);
       if (!isCancelled && route) {
-        setRouteToCustomer(route);
+        // Avoid straight-line fallback (route.coordinates may be a simple two-point line)
+        const isRealRoute = (route.polyline && route.polyline.length) || (Array.isArray(route.coordinates) && route.coordinates.length > 2);
+        if (isRealRoute) setRouteToCustomer(route);
       }
     };
 
@@ -364,7 +551,8 @@ const DriverTrackingScreen = ({ route, navigation }) => {
     const fetchRoute = async () => {
       const route = await getRouteBetweenPoints(origin, destination);
       if (!isCancelled && route) {
-        setRouteToRestaurant(route);
+        const isRealRoute = (route.polyline && route.polyline.length) || (Array.isArray(route.coordinates) && route.coordinates.length > 2);
+        if (isRealRoute) setRouteToRestaurant(route);
       }
     };
 
@@ -410,31 +598,35 @@ const DriverTrackingScreen = ({ route, navigation }) => {
     }
   };
 
-  // Show loading only if order is loading or auth not initialized
-  // Don't block on user._id - map can show without it
-  // Check for invalid orderId after all hooks
-  if (!orderId) {
-    return (
-      <View style={styles.centerContainer}>
-        <ActivityIndicator size="large" color="#14A800" />
-        <Text style={styles.loadingText}>Invalid order ID</Text>
-      </View>
-    );
-  }
+  // Confirmation functions
+  const confirmStartTracking = () => {
+    if (isTracking) {
+      Alert.alert('Tracking Active', 'Tracking is already active.');
+      return;
+    }
+    Alert.alert('Start Tracking', 'Begin sharing your live location with the customer?', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Start', onPress: startTracking },
+    ]);
+  };
 
-  if (loading || !currentOrder || !initialized) {
-    return (
-      <View style={styles.centerContainer}>
-        <ActivityIndicator size="large" color="#14A800" />
-        {!initialized && (
-          <Text style={styles.loadingText}>Initializing...</Text>
-        )}
-        {initialized && loading && (
-          <Text style={styles.loadingText}>Loading order data...</Text>
-        )}
-      </View>
-    );
-  }
+  const confirmStopTracking = () => {
+    if (!isTracking) {
+      Alert.alert('Tracking Inactive', 'Tracking is already stopped.');
+      return;
+    }
+    Alert.alert('Stop Tracking', 'Stop sharing your live location for this order?', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Stop', style: 'destructive', onPress: stopTracking },
+    ]);
+  };
+
+  const confirmMarkDelivered = () => {
+    Alert.alert('Confirm Delivery', 'Are you sure you want to mark this order as delivered?', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Yes, delivered', onPress: () => handleStatusUpdate('delivered') },
+    ]);
+  };
 
   const restaurantLocation =
     currentOrder?.vendorId?.vendorInfo?.latitude && currentOrder?.vendorId?.vendorInfo?.longitude
@@ -451,53 +643,108 @@ const DriverTrackingScreen = ({ route, navigation }) => {
     longitudeDelta: 0.01,
   };
 
+  const activeRoute = currentOrder?.status === 'out_for_delivery' ? routeToCustomer : routeToRestaurant;
+  const etaText = activeRoute?.durationText || '--';
+  const distanceText = activeRoute?.distanceText || '--';
+  const speedKmh = Number.isFinite(currentLocation?.speed)
+    ? Math.max(0, Math.round(currentLocation.speed * 3.6))
+    : 0;
+  const speedText = `${speedKmh} km/h`;
+  const canTrack = currentOrder?.status === 'out_for_delivery';
+  const canFocusRoute = Boolean(currentLocation && customerLocation);
+  const deliveryProgress = getDeliveryProgress(currentOrder?.status);
+  const statusLabel = formatStatusLabel(currentOrder?.status);
+
+  const handleFocusRoute = useCallback(() => {
+    if (!canFocusRoute || !mapRef.current) {
+      Alert.alert('Unavailable', 'Location data not ready to focus on route yet.');
+      return;
+    }
+    mapRef.current.fitToCoordinates(
+      [
+        { latitude: currentLocation?.latitude || 0, longitude: currentLocation?.longitude || 0 },
+        { latitude: customerLocation?.latitude || 0, longitude: customerLocation?.longitude || 0 },
+      ],
+      { edgePadding: { top: 80, right: 60, bottom: 200, left: 60 }, animated: true }
+    );
+  }, [canFocusRoute, currentLocation?.latitude, currentLocation?.longitude, customerLocation?.latitude, customerLocation?.longitude]);
+
+  // Guard states after hooks to avoid changing hook order
+  if (!orderId) {
+    return (
+      <View style={styles.centerContainer}>
+        <ActivityIndicator size="large" color="#14A800" />
+        <Text style={styles.loadingText}>Invalid order ID</Text>
+      </View>
+    );
+  }
+
+  if (loading || !currentOrder || !initialized) {
+    return (
+      <View style={styles.centerContainer}>
+        <ActivityIndicator size="large" color="#14A800" />
+        {!initialized && <Text style={styles.loadingText}>Initializing...</Text>}
+        {initialized && loading && <Text style={styles.loadingText}>Loading order data...</Text>}
+      </View>
+    );
+  }
+
   return (
-    <View style={styles.container}>
-      <View style={styles.header}>
-        <TouchableOpacity
-          style={styles.backButton}
-          onPress={() => navigation.goBack()}
-        >
+    <SafeAreaView style={styles.safeContainer}>
+      <LinearGradient
+        colors={['#14a800', '#14a800']}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={styles.header}
+      >
+        <TouchableOpacity style={styles.backButton} onPress={() => navigation.goBack()}>
           <Ionicons name="arrow-back" size={24} color="#fff" />
         </TouchableOpacity>
         <View style={styles.headerContent}>
           <Text style={styles.orderId}>Order #{currentOrder._id.slice(-6)}</Text>
-          <Text style={styles.statusText}>
-            {currentOrder.status.replace('_', ' ').toUpperCase()}
-          </Text>
+          <Text style={styles.headerSubtext}>Delivering to {customerDetails.name}</Text>
         </View>
-        <View style={styles.headerRight}>
-          {socketConnected && (
-            <View style={styles.connectionIndicator}>
-              <View style={styles.connectionDot} />
-            </View>
-          )}
+        <View style={styles.headerStatus}>
+          <View
+            style={[
+              styles.connectionDot,
+              socketConnected ? styles.connectionDotLive : styles.connectionDotPaused,
+            ]}
+          />
+          <Text style={styles.headerStatusText}>{socketConnected ? 'Live' : 'Online'}</Text>
         </View>
-      </View>
+      </LinearGradient>
 
-      <View style={styles.mapContainer}>
+      {routeWarning && (
+        <View style={styles.routeWarningBar}>
+          <Text style={styles.routeWarningText}>{routeWarning}</Text>
+        </View>
+      )}
+
+      <View style={styles.mapWrapper}>
         <MapView
+          provider={PROVIDER_GOOGLE}
           ref={mapRef}
           style={styles.map}
           initialRegion={initialRegion}
-          showsUserLocation={true}
-          showsMyLocationButton={true}
-          followsUserLocation={isTracking}
+          showsUserLocation={false}
         >
           {currentLocation && (
-            <Marker
-              coordinate={{
-                latitude: currentLocation.latitude,
-                longitude: currentLocation.longitude,
-              }}
+            <Marker.Animated
+              coordinate={driverAnimatedRegion}
               title="Your Location"
               description="Driver"
               anchor={{ x: 0.5, y: 0.5 }}
             >
-              <View style={styles.driverMarker}>
-                <Ionicons name="bicycle" size={30} color="#fff" />
+              <View
+                style={[
+                  styles.driverMarker,
+                  { transform: [{ rotate: `${Number(currentLocation?.heading || 0)}deg` }] },
+                ]}
+              >
+                <Ionicons name="navigate" size={20} color="#fff" />
               </View>
-            </Marker>
+            </Marker.Animated>
           )}
           {restaurantLocation && currentOrder.status !== 'out_for_delivery' && (
             <Marker
@@ -519,7 +766,7 @@ const DriverTrackingScreen = ({ route, navigation }) => {
               }}
               title="Customer Location"
               description="Delivery Address"
-              pinColor="#007AFF"
+              pinColor="#14a800"
             >
               <View style={styles.customerMarker}>
                 <Ionicons name="location" size={20} color="#fff" />
@@ -527,7 +774,7 @@ const DriverTrackingScreen = ({ route, navigation }) => {
             </Marker>
           )}
           {/* Route from driver to customer (only when tracking is active and order is out for delivery) */}
-          {routeToRestaurant?.coordinates?.length &&
+          {routeToRestaurant?.coordinates?.length > 2 &&
             currentOrder.status !== 'out_for_delivery' && (
               <Polyline
                 coordinates={routeToRestaurant.coordinates}
@@ -536,7 +783,7 @@ const DriverTrackingScreen = ({ route, navigation }) => {
               />
             )}
 
-          {routeToCustomer?.coordinates?.length &&
+          {routeToCustomer?.coordinates?.length > 2 &&
             currentOrder.status === 'out_for_delivery' && (
               <Polyline
                 coordinates={routeToCustomer.coordinates}
@@ -545,330 +792,522 @@ const DriverTrackingScreen = ({ route, navigation }) => {
               />
             )}
         </MapView>
+        {isTracking && currentInstruction && (
+          <View style={styles.bannerWrapper}>
+            <TurnByTurnBanner
+              instruction={currentInstruction.instruction}
+              distance={currentInstruction.distance}
+              isVisible
+            />
+          </View>
+        )}
+      </View>
 
-        <View style={styles.mapOverlay}>
-          <View style={styles.trackingCard}>
-            <View style={styles.trackingHeaderRow}>
-              <View style={styles.trackingHeaderText}>
-                <Text style={styles.trackingLabel}>Live Route</Text>
-                <Text style={styles.trackingSubLabel}>
-                  {currentOrder.status === 'out_for_delivery'
-                    ? 'Delivering to customer'
-                    : 'Heading to restaurant'}
-                </Text>
-              </View>
+      <ScrollView
+        style={styles.cardScroll}
+        contentContainerStyle={styles.cardScrollContent}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.card}>
+          <View style={styles.cardHeaderRow}>
+            <Text style={styles.cardTitle}>Live Controls</Text>
+            <View
+              style={[
+                styles.statusChip,
+                isTracking ? styles.statusChipLive : styles.statusChipPaused,
+              ]}
+            >
               <View
                 style={[
-                  styles.statusPill,
-                  { backgroundColor: isTracking ? '#DCFCE7' : '#FFE4E6' },
+                  styles.statusDot,
+                  isTracking ? { backgroundColor: '#14A800' } : { backgroundColor: '#F97316' },
                 ]}
-              >
-                <Ionicons
-                  name={isTracking ? 'radio-button-on' : 'radio-button-off'}
-                  size={14}
-                  color={isTracking ? '#16A34A' : '#DC2626'}
-                />
-                <Text
-                  style={[
-                    styles.statusPillText,
-                    { color: isTracking ? '#166534' : '#B91C1C' },
-                  ]}
-                >
-                  {isTracking ? 'Tracking' : 'Paused'}
-                </Text>
-              </View>
+              />
+              <Text style={styles.statusChipText}>{isTracking ? 'Tracking' : 'Paused'}</Text>
             </View>
-
-            <View style={styles.routeStatsRow}>
-              <View style={styles.routeStat}>
-                <Ionicons name="navigate-outline" size={18} color="#0F172A" />
-                <Text style={styles.routeValue}>
-                  {(currentOrder.status === 'out_for_delivery'
-                    ? routeToCustomer?.distanceText
-                    : routeToRestaurant?.distanceText) || '--'}
-                </Text>
-                <Text style={styles.routeLabel}>Distance</Text>
-              </View>
-              <View style={styles.routeStat}>
-                <Ionicons name="time-outline" size={18} color="#0F172A" />
-                <Text style={styles.routeValue}>
-                  {(currentOrder.status === 'out_for_delivery'
-                    ? routeToCustomer?.durationText
-                    : routeToRestaurant?.durationText) || '--'}
-                </Text>
-                <Text style={styles.routeLabel}>ETA</Text>
-              </View>
-              <View style={styles.routeStat}>
-                <Ionicons name="speedometer-outline" size={18} color="#0F172A" />
-                <Text style={styles.routeValue}>
-                  {currentLocation?.speed
-                    ? `${Math.round(currentLocation.speed * 3.6)} km/h`
-                    : '0 km/h'}
-                </Text>
-                <Text style={styles.routeLabel}>Speed</Text>
-              </View>
-            </View>
-
-            {trackingStatus?.queuedLocations > 0 && (
-              <View style={styles.queueBanner}>
-                <Ionicons name="cloud-upload-outline" size={16} color="#F97316" />
-                <Text style={styles.queueText}>
-                  {trackingStatus.queuedLocations} locations waiting for connection
-                </Text>
-              </View>
-            )}
-
-            {!isTracking && currentOrder.status !== 'out_for_delivery' && (
-              <Text style={styles.trackingHint}>
-                Mark the order as picked up to enable live tracking.
+          </View>
+          <View style={styles.controlRow}>
+            <TouchableOpacity
+              style={[styles.primaryControl, !canTrack && styles.controlDisabled]}
+              onPress={isTracking ? confirmStopTracking : confirmStartTracking}
+            >
+              <Ionicons name={isTracking ? 'stop-circle' : 'play'} size={22} color="#fff" />
+              <Text style={styles.primaryControlText}>
+                {isTracking ? 'Stop Tracking' : 'Start Tracking'}
               </Text>
-            )}
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.secondaryControl, !canFocusRoute && styles.controlDisabled]}
+              onPress={handleFocusRoute}
+            >
+              <Ionicons name="locate" size={18} color="#0F172A" />
+              <Text style={styles.secondaryControlText}>Focus route</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
 
-            <View style={styles.trackingActions}>
-              {currentOrder.status === 'out_for_delivery' && (
-                <TouchableOpacity
-                  style={styles.actionButtonWrapper}
-                  onPress={isTracking ? stopTracking : startTracking}
-                  activeOpacity={0.9}
-                >
-                  <LinearGradient
-                    colors={isTracking ? ['#F97316', '#EA580C'] : ['#16A34A', '#15803D']}
-                    style={styles.actionButton}
-                  >
-                    <Ionicons
-                      name={isTracking ? 'pause-outline' : 'play-outline'}
-                      size={18}
-                      color="#fff"
-                    />
-                    <Text style={styles.actionButtonText}>
-                      {isTracking ? 'Stop Tracking' : 'Start Tracking'}
-                    </Text>
-                  </LinearGradient>
-                </TouchableOpacity>
+        <View style={styles.card}>
+          <View style={styles.cardHeaderRow}>
+            <Text style={styles.cardTitle}>Route insights</Text>
+          </View>
+          <View style={styles.metricRow}>
+            <View style={styles.metricItem}>
+              <Ionicons name="map-outline" size={18} color="#0F172A" />
+              <Text style={styles.metricValue}>{distanceText}</Text>
+              <Text style={styles.metricLabel}>Distance</Text>
+            </View>
+            <View style={styles.metricItem}>
+              <Ionicons name="time-outline" size={18} color="#0F172A" />
+              <Text style={styles.metricValue}>{etaText}</Text>
+              <Text style={styles.metricLabel}>ETA</Text>
+            </View>
+            <View style={styles.metricItem}>
+              <Ionicons name="speedometer-outline" size={18} color="#0F172A" />
+              <Text style={styles.metricValue}>{speedText}</Text>
+              <Text style={styles.metricLabel}>Speed</Text>
+            </View>
+          </View>
+        </View>
+
+        <View style={styles.card}>
+          <View style={styles.cardHeaderRow}>
+            <Text style={styles.cardTitle}>Customer</Text>
+            
+          </View>
+          <View style={styles.customerRow}>
+            <View style={styles.customerAvatar}>
+              <Ionicons name="person" size={26} color="#14a800" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.customerName}>{customerDetails.name}</Text>
+              {customerDetails.phone ? (
+                <Text style={styles.customerPhone}>{customerDetails.phone}</Text>
+              ) : (
+                <Text style={styles.customerPhoneMuted}>Phone not available</Text>
               )}
-
-              <TouchableOpacity
-                style={styles.secondaryButton}
-                onPress={() => {
-                  if (currentLocation && customerLocation && mapRef.current) {
-                    mapRef.current.fitToCoordinates(
-                      [
-                        {
-                          latitude: currentLocation.latitude,
-                          longitude: currentLocation.longitude,
-                        },
-                        {
-                          latitude: customerLocation.latitude,
-                          longitude: customerLocation.longitude,
-                        },
-                      ],
-                      {
-                        edgePadding: { top: 80, right: 80, bottom: 80, left: 80 },
-                        animated: true,
-                      }
-                    );
-                  }
-                }}
-              >
-                <Ionicons name="compass-outline" size={16} color="#0F172A" />
-                <Text style={styles.secondaryButtonText}>Focus Route</Text>
+            </View>
+            <View style={styles.contactActions}>
+              <TouchableOpacity style={styles.callButton} onPress={handleCallCustomer}>
+                <Ionicons name="call" size={18} color="#fff" />
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.chatButton} onPress={handleOpenChat}>
+                <Ionicons name="chatbubble-ellipses" size={18} color="#14a800" />
               </TouchableOpacity>
             </View>
           </View>
         </View>
-      </View>
 
-      <View style={styles.infoContainer}>
-        <View style={styles.infoSection}>
-          <View style={styles.infoRow}>
+        <View style={styles.card}>
+          <View style={styles.cardHeaderRow}>
+            <Text style={styles.cardTitle}>Delivery address</Text>
+          </View>
+          <View style={styles.addressRow}>
             <Ionicons name="location-outline" size={20} color="#14A800" />
-            <View style={styles.infoContent}>
-              <Text style={styles.infoLabel}>Delivery Address</Text>
-              <Text style={styles.infoValue}>{currentOrder.deliveryAddress}</Text>
-            </View>
+            <Text style={styles.addressText}>{customerDetails.address}</Text>
           </View>
-          <View style={styles.infoRow}>
-            <Ionicons name="call-outline" size={20} color="#14A800" />
-            <View style={styles.infoContent}>
-              <Text style={styles.infoLabel}>Contact</Text>
-              <Text style={styles.infoValue}>{currentOrder.deliveryPhone}</Text>
+          {customerDetails.phone ? (
+            <View style={styles.addressRow}>
+              <Ionicons name="call-outline" size={20} color="#14A800" />
+              <Text style={styles.addressText}>{customerDetails.phone}</Text>
             </View>
-          </View>
+          ) : null}
+          {currentOrder?.notes ? (
+            <View style={styles.notesContainer}>
+              <Text style={styles.notesLabel}>Order notes</Text>
+              <Text style={styles.notesValue}>{currentOrder.notes}</Text>
+            </View>
+          ) : null}
+          {currentOrder.status === 'out_for_delivery' && (
+            <TouchableOpacity style={styles.deliverButton} onPress={confirmMarkDelivered}>
+              <Ionicons name="checkmark-circle" size={20} color="#fff" />
+              <Text style={styles.deliverButtonText}>Mark as delivered</Text>
+            </TouchableOpacity>
+          )}
         </View>
-
-        {currentOrder.status === 'out_for_delivery' && (
-          <TouchableOpacity
-            style={styles.deliverButton}
-            onPress={() => handleStatusUpdate('delivered')}
-          >
-            <Ionicons name="checkmark-circle" size={24} color="#fff" />
-            <Text style={styles.deliverButtonText}>Mark as Delivered</Text>
-          </TouchableOpacity>
-        )}
-      </View>
-    </View>
+      </ScrollView>
+    </SafeAreaView>
   );
 };
 
 const styles = StyleSheet.create({
-  container: {
+  safeContainer: {
     flex: 1,
-    backgroundColor: '#f5f5f5',
+    backgroundColor: '#F5F7FA',
   },
   centerContainer: {
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
+    backgroundColor: '#F5F7FA',
   },
   loadingText: {
     marginTop: 12,
     fontSize: 14,
-    color: '#64748B',
+    color: '#14a800',
   },
   header: {
-    backgroundColor: '#14A800',
-    padding: 20,
-    paddingTop: 50,
+    paddingHorizontal: 20,
+    paddingTop: 48,
+    paddingBottom: 20,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
   },
   backButton: {
-    padding: 5,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#14A800',
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   headerContent: {
     flex: 1,
-    marginLeft: 10,
+    marginLeft: 16,
   },
   orderId: {
-    fontSize: 24,
-    fontWeight: 'bold',
+    fontSize: 22,
+    fontWeight: '700',
     color: '#fff',
-    marginBottom: 5,
   },
-  statusText: {
-    fontSize: 14,
-    color: '#fff',
-    opacity: 0.9,
-    fontWeight: '600',
+  headerSubtext: {
+    fontSize: 13,
+    color: 'rgba(255,255,255,0.85)',
+    marginTop: 4,
   },
-  headerRight: {
-    alignItems: 'flex-end',
-  },
-  connectionIndicator: {
+  headerStatus: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#14a800',
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  headerStatusText: {
+    color: '#fff',
+    fontWeight: '600',
+  },
+  routeWarningBar: {
+    backgroundColor: '#FDE68A',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    alignItems: 'center',
+  },
+  routeWarningText: {
+    color: '#92400E',
+    fontWeight: '600',
+    fontSize: 13,
   },
   connectionDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    backgroundColor: '#fff',
+    width: 8,
+    height: 8,
+    borderRadius: 4,
   },
-  mapContainer: {
-    flex: 1,
-    width: '100%',
+  connectionDotLive: {
+    backgroundColor: '#14a800',
   },
-  map: {
-    flex: 1,
+  connectionDotPaused: {
+    backgroundColor: '#F97316',
   },
-  mapOverlay: {
-    position: 'absolute',
-    top: 10,
-    left: 10,
-    right: 10,
-  },
-  trackingCard: {
-    backgroundColor: '#fff',
-    borderRadius: 16,
-    padding: 18,
-    gap: 14,
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.12,
-    shadowRadius: 20,
+  mapWrapper: {
+    marginTop: 2,
+    marginHorizontal: 1,
+    borderRadius: 10,
+    overflow: 'hidden',
+    backgroundColor: '#14a800',
+    shadowColor: '#14a800',
+    shadowOffset: { width: 0, height: 16 },
+    shadowOpacity: 0.18,
+    shadowRadius: 2,
     elevation: 8,
   },
-  trackingHeaderRow: {
+  map: {
+    width: '100%',
+    height: MAP_HEIGHT,
+  },
+  bannerWrapper: {
+    position: 'absolute',
+    top: 16,
+    left: 16,
+    right: 16,
+  },
+  cardScroll: {
+   marginBottom:10,
+  },
+  cardScrollContent: {
+    paddingTop: 48,
+    paddingHorizontal: 16,
+    paddingBottom: 32,
+    gap: 16,
+  },
+  card: {
+    backgroundColor: '#fff',
+    borderRadius: 20,
+    padding: 18,
+    shadowColor: '#14a800',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.08,
+    shadowRadius: 18,
+    elevation: 4,
+  },
+  cardHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    marginBottom: 12,
   },
-  trackingHeaderText: {
-    flex: 1,
-  },
-  trackingLabel: {
-    fontSize: 18,
+  cardTitle: {
+    fontSize: 16,
     fontWeight: '700',
     color: '#0F172A',
   },
-  trackingSubLabel: {
-    fontSize: 13,
-    color: '#475569',
-    marginTop: 2,
-  },
-  statusPill: {
+  statusChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 10,
+    gap: 6,
+    paddingHorizontal: 12,
     paddingVertical: 4,
     borderRadius: 999,
-    gap: 6,
   },
-  statusPillText: {
+  statusChipLive: {
+    backgroundColor: '#E3FFF0',
+  },
+  statusChipPaused: {
+    backgroundColor: '#FFEFE6',
+  },
+  statusChipText: {
     fontSize: 12,
     fontWeight: '600',
+    color: '#0F172A',
   },
-  routeStatsRow: {
+  statusDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  controlRow: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  primaryControl: {
+    flex: 1,
+    borderRadius: 16,
+    paddingVertical: 14,
+    backgroundColor: '#14A800',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    shadowColor: '#14A800',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.25,
+    shadowRadius: 12,
+    elevation: 4,
+  },
+  primaryControlText: {
+    color: '#fff',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  secondaryControl: {
+    flex: 1,
+    borderRadius: 16,
+    paddingVertical: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderColor: '#CBD5F5',
+    backgroundColor: '#fff',
+  },
+  secondaryControlText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#0F172A',
+  },
+  controlDisabled: {
+    opacity: 0.4,
+  },
+  metricRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    alignItems: 'center',
+    gap: 12,
   },
-  routeStat: {
+  metricItem: {
     flex: 1,
     alignItems: 'center',
-    paddingHorizontal: 6,
   },
-  routeValue: {
-    fontSize: 16,
+  metricValue: {
+    fontSize: 18,
     fontWeight: '700',
     color: '#0F172A',
     marginTop: 6,
   },
-  routeLabel: {
+  metricLabel: {
     fontSize: 12,
     color: '#64748B',
-    marginTop: 2,
   },
-  queueBanner: {
+  progressWrapper: {
+    marginTop: 16,
+  },
+  progressBar: {
+    height: 6,
+    backgroundColor: '#E2E8F0',
+    borderRadius: 999,
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: '100%',
+    backgroundColor: '#14A800',
+    borderRadius: 999,
+  },
+  progressLabel: {
+    marginTop: 6,
+    fontSize: 12,
+    color: '#475569',
+    textAlign: 'right',
+  },
+  customerBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FFF7ED',
-    padding: 10,
-    borderRadius: 10,
+    gap: 6,
+    backgroundColor: '#FFF4CC',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 12,
+  },
+  customerBadgeText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#B45309',
+  },
+  customerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 16,
+  },
+  customerAvatar: {
+    width: 56,
+    height: 56,
+    borderRadius: 18,
+    backgroundColor: 'white',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  customerName: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  customerPhone: {
+    fontSize: 13,
+    color: '#0F172A',
+    marginTop: 4,
+  },
+  customerPhoneMuted: {
+    fontSize: 13,
+    color: '#94A3B8',
+    marginTop: 4,
+  },
+  contactActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  callButton: {
+    width: 48,
+    height: 48,
+    borderRadius: 16,
+    backgroundColor: '#14a800',
+    justifyContent: 'center',
+    alignItems: 'center',
+    shadowColor: '#14A800',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.3,
+    shadowRadius: 10,
+  },
+  chatButton: {
+    width: 48,
+    height: 48,
+    borderRadius: 16,
+    backgroundColor: '#ECFDF5',
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#C8F2DA',
+  },
+  addressRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    marginTop: 6,
+  },
+  addressText: {
+    flex: 1,
+    color: '#475569',
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  notesContainer: {
+    marginTop: 12,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+    padding: 12,
+  },
+  notesLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#475569',
+    marginBottom: 4,
+  },
+  notesValue: {
+    fontSize: 14,
+    color: '#0F172A',
+    lineHeight: 20,
+  },
+  deliverButton: {
+    marginTop: 14,
+    backgroundColor: '#14A800',
+    borderRadius: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 14,
     gap: 8,
   },
-  queueText: {
-    fontSize: 12,
-    color: '#C2410C',
+  deliverButtonText: {
+    color: '#fff',
+    fontSize: 15,
+    fontWeight: '700',
   },
   driverMarker: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     backgroundColor: '#14A800',
-    width: 50,
-    height: 50,
-    borderRadius: 25,
     justifyContent: 'center',
     alignItems: 'center',
     borderWidth: 3,
     borderColor: '#fff',
-    shadowColor: '#000',
+    shadowColor: '#0F172A',
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.3,
-    shadowRadius: 3,
-    elevation: 5,
+    shadowRadius: 4,
   },
   customerMarker: {
-    backgroundColor: '#007AFF',
+    backgroundColor: '#0EA5E9',
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 3,
+    borderColor: '#fff',
+  },
+  restaurantMarker: {
+    backgroundColor: '#F97316',
     width: 40,
     height: 40,
     borderRadius: 20,
@@ -876,97 +1315,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderWidth: 3,
     borderColor: '#fff',
-  },
-  infoContainer: {
-    backgroundColor: '#fff',
-    padding: 20,
-  },
-  infoSection: {
-    marginBottom: 15,
-  },
-  infoRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    marginBottom: 15,
-  },
-  infoContent: {
-    flex: 1,
-    marginLeft: 10,
-  },
-  infoLabel: {
-    fontSize: 12,
-    color: '#666',
-    marginBottom: 5,
-  },
-  infoValue: {
-    fontSize: 16,
-    color: '#333',
-    fontWeight: '500',
-  },
-  deliverButton: {
-    backgroundColor: '#14A800',
-    borderRadius: 10,
-    padding: 18,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 10,
-  },
-  deliverButtonText: {
-    color: '#fff',
-    fontSize: 18,
-    fontWeight: 'bold',
-    marginLeft: 10,
-  },
-  restaurantMarker: {
-    backgroundColor: '#F97316',
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    justifyContent: 'center',
-    alignItems: 'center',
-    borderWidth: 3,
-    borderColor: '#fff',
-  },
-  trackingHint: {
-    fontSize: 13,
-    color: '#475569',
-    textAlign: 'center',
-  },
-  trackingActions: {
-    flexDirection: 'row',
-    gap: 10,
-    alignItems: 'center',
-  },
-  actionButtonWrapper: {
-    flex: 1,
-  },
-  actionButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 12,
-    paddingVertical: 12,
-    gap: 8,
-  },
-  actionButtonText: {
-    color: '#fff',
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  secondaryButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: '#E2E8F0',
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-  },
-  secondaryButtonText: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#0F172A',
   },
 });
 

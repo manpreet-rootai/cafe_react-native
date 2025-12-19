@@ -20,6 +20,7 @@ import * as ImagePicker from 'expo-image-picker';
 import SafeImage from '../../components/SafeImage';
 
 const VendorProfileScreen = () => {
+  const imageMediaType = ImagePicker.MediaType ? ImagePicker.MediaType.Images : ImagePicker.MediaTypeOptions.Images;
   const navigation = useNavigation();
   const { user } = useSelector((state) => state.auth);
   const [loading, setLoading] = useState(false);
@@ -95,7 +96,7 @@ const VendorProfileScreen = () => {
 
   const pickRestaurantImage = async () => {
     const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      mediaTypes: imageMediaType,
       allowsEditing: true,
       aspect: [16, 9],
       quality: 0.8,
@@ -192,7 +193,7 @@ const VendorProfileScreen = () => {
         <Text style={styles.sectionTitle}>Restaurant Information</Text>
 
         <View style={styles.inputGroup}>
-          <Text style={styles.label}>Restaurant Image</Text>
+          <Text style={styles.label}></Text>
           <TouchableOpacity style={styles.imageContainer} onPress={pickRestaurantImage}>
             {restaurantImage ? (
               <SafeImage
@@ -544,4 +545,3 @@ const styles = StyleSheet.create({
 });
 
 export default VendorProfileScreen;
-

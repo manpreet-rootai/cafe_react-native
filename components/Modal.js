@@ -5,7 +5,7 @@ import {
   Text,
   StyleSheet,
   TouchableOpacity,
-  TouchableWithoutFeedback,
+  Pressable,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
@@ -25,10 +25,10 @@ const CustomModal = ({
       animationType={animationType}
       onRequestClose={onClose}
     >
-      <TouchableWithoutFeedback onPress={onClose}>
-        <View style={styles.overlay}>
-          <TouchableWithoutFeedback onPress={(e) => e.stopPropagation()}>
-            <View style={styles.modalContainer}>
+      <View style={styles.overlay}>
+        {/* backdrop closes modal when tapped */}
+        <Pressable style={styles.backdrop} onPress={onClose} />
+        <View style={styles.modalContainer}>
               {title && (
                 <View style={styles.header}>
                   <Text style={styles.title}>{title}</Text>
@@ -45,9 +45,7 @@ const CustomModal = ({
               )}
               <View style={styles.content}>{children}</View>
             </View>
-          </TouchableWithoutFeedback>
         </View>
-      </TouchableWithoutFeedback>
     </RNModal>
   );
 };
@@ -91,43 +89,58 @@ const ActionButton = ({ onPress, label, icon, variant = 'primary', style, disabl
 const styles = StyleSheet.create({
   overlay: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    backgroundColor: 'rgba(15, 23, 42, 0.6)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: 20,
   },
+  backdrop: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 0,
+    bottom: 0,
+  },
   modalContainer: {
     backgroundColor: '#fff',
-    borderRadius: 20,
+    borderRadius: 24,
     width: '100%',
     maxWidth: 500,
-    maxHeight: '80%',
+    maxHeight: '85%',
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.25,
-    shadowRadius: 20,
-    elevation: 10,
+    shadowOffset: { width: 0, height: 20 },
+    shadowOpacity: 0.3,
+    shadowRadius: 30,
+    elevation: 15,
+    overflow: 'hidden',
   },
   header: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    padding: 20,
+    padding: 24,
     borderBottomWidth: 1,
-    borderBottomColor: '#E2E8F0',
+    borderBottomColor: '#F1F5F9',
+    backgroundColor: '#FAFBFC',
   },
   title: {
-    fontSize: 20,
+    fontSize: 22,
     fontWeight: '700',
     color: '#0F172A',
     flex: 1,
+    letterSpacing: -0.5,
   },
   closeButton: {
-    padding: 4,
-    borderRadius: 8,
+    padding: 8,
+    borderRadius: 12,
+    backgroundColor: '#F1F5F9',
+    width: 36,
+    height: 36,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   content: {
-    padding: 20,
+    padding: 24,
   },
   primaryButton: {
     backgroundColor: '#14A800',

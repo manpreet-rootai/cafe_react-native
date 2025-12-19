@@ -14,6 +14,7 @@ import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import api from '../../config/api';
 import { Ionicons } from '@expo/vector-icons';
 import { logout } from '../../redux/slices/authSlice';
+import { getSocket } from '../../config/socket';
 
 const AdminDashboardScreen = () => {
   const dispatch = useDispatch();
@@ -25,6 +26,33 @@ const AdminDashboardScreen = () => {
 
   useEffect(() => {
     loadStats();
+    
+    // Set up real-time order updates via socket
+    const socket = getSocket();
+    if (socket && socket.connected) {
+      socket.on('orderStatusUpdate', (data) => {
+        // Refresh stats when order status changes
+        loadStats();
+      });
+      
+      socket.on('newOrder', (data) => {
+        // Refresh stats when new order is created
+        loadStats();
+      });
+      
+      socket.on('analyticsUpdate', (data) => {
+        // Refresh stats when analytics update (order created/status changed)
+        loadStats();
+      });
+    }
+    
+    return () => {
+      if (socket) {
+        socket.off('orderStatusUpdate');
+        socket.off('newOrder');
+        socket.off('analyticsUpdate');
+      }
+    };
   }, []);
 
   useFocusEffect(

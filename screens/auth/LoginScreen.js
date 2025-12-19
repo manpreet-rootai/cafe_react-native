@@ -1,6 +1,5 @@
 import React, { useState, useMemo } from 'react';
 import {
-  SafeAreaView,
   StatusBar,
   View,
   Text,
@@ -10,6 +9,7 @@ import {
   Alert,
   Platform,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useDispatch, useSelector } from 'react-redux';
 import { login } from '../../redux/slices/authSlice';
 import { Ionicons } from '@expo/vector-icons';

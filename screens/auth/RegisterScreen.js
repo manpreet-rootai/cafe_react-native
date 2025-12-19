@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from 'react';
 import {
-  SafeAreaView,
   StatusBar,
   View,
   Text,
@@ -8,13 +7,13 @@ import {
   TouchableOpacity,
   StyleSheet,
   Alert,
-  KeyboardAvoidingView,
   Platform,
-  ScrollView,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useDispatch, useSelector } from 'react-redux';
 import { register } from '../../redux/slices/authSlice';
 import { Ionicons } from '@expo/vector-icons';
+import AdaptiveKeyboardView from '../../components/AdaptiveKeyboardView';
 
 const normalizeRole = (role) => {
   if (role === 'user') return 'customer';

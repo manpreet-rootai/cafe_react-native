@@ -90,6 +90,31 @@ const DeliveryOrderDetailScreen = ({ route, navigation }) => {
         ))}
       </View>
 
+      {currentOrder.ratings?.delivery && (
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Customer Rating</Text>
+          <View style={styles.ratingCard}>
+            <View style={styles.ratingRow}>
+              <Ionicons name="star" size={24} color="#FFB800" />
+              <Text style={styles.ratingValue}>
+                Delivery: {currentOrder.ratings.delivery.toFixed(1)}/5.0
+              </Text>
+            </View>
+            {currentOrder.ratings.comment && (
+              <View style={styles.ratingCommentContainer}>
+                <Text style={styles.ratingCommentLabel}>Comment:</Text>
+                <Text style={styles.ratingComment}>{currentOrder.ratings.comment}</Text>
+              </View>
+            )}
+            {currentOrder.ratings.ratedAt && (
+              <Text style={styles.ratingDate}>
+                Rated on {new Date(currentOrder.ratings.ratedAt).toLocaleDateString()}
+              </Text>
+            )}
+          </View>
+        </View>
+      )}
+
       {currentOrder.status === 'ready' && (
         <TouchableOpacity
           style={styles.pickupButton}
@@ -217,20 +242,50 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
     marginLeft: 10,
   },
+  ratingCard: {
+    backgroundColor: '#FFF9E6',
+    borderRadius: 12,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+  },
   ratingRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 8,
+    gap: 8,
+    marginBottom: 12,
+  },
+  ratingValue: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#0F172A',
+  },
+  ratingCommentContainer: {
+    marginTop: 8,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: '#FDE68A',
+  },
+  ratingCommentLabel: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#64748B',
+    marginBottom: 4,
+  },
+  ratingComment: {
+    fontSize: 14,
+    color: '#0F172A',
+    fontStyle: 'italic',
+    lineHeight: 20,
+  },
+  ratingDate: {
+    fontSize: 12,
+    color: '#64748B',
+    marginTop: 8,
   },
   ratingLabel: {
     fontWeight: '600',
     color: '#475569',
-  },
-  ratingComment: {
-    marginTop: 6,
-    color: '#475569',
-    fontStyle: 'italic',
   },
   starRow: {
     flexDirection: 'row',

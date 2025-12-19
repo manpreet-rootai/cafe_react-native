@@ -7,6 +7,7 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import api from '../../config/api';
+import { getSocket } from '../../config/socket';
 
 const AnalyticsScreen = () => {
   const [analytics, setAnalytics] = useState(null);
@@ -14,6 +15,21 @@ const AnalyticsScreen = () => {
 
   useEffect(() => {
     loadAnalytics();
+    
+    // Set up real-time analytics updates via Socket.IO
+    const socket = getSocket();
+    if (socket && socket.connected) {
+      socket.on('analyticsUpdate', (data) => {
+        // Refresh analytics when order is created or status changes
+        loadAnalytics();
+      });
+    }
+    
+    return () => {
+      if (socket) {
+        socket.off('analyticsUpdate');
+      }
+    };
   }, []);
 
   const loadAnalytics = async () => {

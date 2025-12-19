@@ -13,6 +13,7 @@ import VendorProfileScreen from '../screens/vendor/ProfileScreen';
 import OffersManagementScreen from '../screens/vendor/OffersManagementScreen';
 import AddEditOfferScreen from '../screens/vendor/AddEditOfferScreen';
 import NearbyDeliveryPartnersScreen from '../screens/vendor/NearbyDeliveryPartnersScreen';
+import VendorReservationsScreen from '../screens/vendor/ReservationsScreen';
 
 const Stack = createStackNavigator();
 const Tab = createBottomTabNavigator();
@@ -58,6 +59,8 @@ const VendorNavigator = () => {
             iconName = focused ? 'restaurant' : 'restaurant-outline';
           } else if (route.name === 'Orders') {
             iconName = focused ? 'list' : 'list-outline';
+          } else if (route.name === 'Reservations') {
+            iconName = focused ? 'calendar' : 'calendar-outline';
           } else if (route.name === 'Profile') {
             iconName = focused ? 'person' : 'person-outline';
           }
@@ -72,6 +75,7 @@ const VendorNavigator = () => {
       <Tab.Screen name="Dashboard" component={VendorDashboardScreen} />
       <Tab.Screen name="Menu" component={MenuStack} />
       <Tab.Screen name="Orders" component={OrdersStack} />
+      <Tab.Screen name="Reservations" component={VendorReservationsScreen} />
       <Tab.Screen name="Profile" component={ProfileStack} />
     </Tab.Navigator>
   );

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import {
   View,
   Text,
@@ -7,6 +7,8 @@ import {
   TouchableOpacity,
   Alert,
   ActivityIndicator,
+  Modal,
+  FlatList,
 } from 'react-native';
 import { useDispatch, useSelector } from 'react-redux';
 import { createOrder } from '../../redux/slices/orderSlice';
@@ -17,6 +19,7 @@ import { persistSelectedAddress } from '../../redux/slices/locationSlice';
 // import { useStripe } from '@stripe/stripe-react-native';
 import { Ionicons } from '@expo/vector-icons';
 import AdaptiveKeyboardView from '../../components/AdaptiveKeyboardView';
+import api from '../../config/api';
 
 const PAYMENT_OPTIONS = [
   {
@@ -59,6 +62,23 @@ const CheckoutScreen = ({ navigation, route }) => {
   const [cardCvv, setCardCvv] = useState('');
   const [selectedLocation, setSelectedLocation] = useState(null);
   const [addressDetails, setAddressDetails] = useState('');
+  const [savedAddresses, setSavedAddresses] = useState([]);
+  const [showAddressModal, setShowAddressModal] = useState(false);
+  const [loadingAddresses, setLoadingAddresses] = useState(false);
+
+  // Load saved addresses
+  const loadSavedAddresses = useCallback(async () => {
+    try {
+      setLoadingAddresses(true);
+      const response = await api.get('/address/get-addresses');
+      setSavedAddresses(response.data?.data || []);
+    } catch (error) {
+      console.warn('Failed to load saved addresses', error);
+      setSavedAddresses([]);
+    } finally {
+      setLoadingAddresses(false);
+    }
+  }, []);
 
   // Initialize from route params or Redux state
   useEffect(() => {
@@ -74,7 +94,8 @@ const CheckoutScreen = ({ navigation, route }) => {
       setSelectedLocation(selectedAddress);
       setDeliveryAddress(selectedAddress.fullAddress || selectedAddress.displayName || '');
     }
-  }, [navigation, route?.params?.selectedLocation, selectedAddress, dispatch]);
+    loadSavedAddresses();
+  }, [navigation, route?.params?.selectedLocation, selectedAddress, dispatch, loadSavedAddresses]);
 
   // Update delivery address when user data loads
   useEffect(() => {
@@ -89,6 +110,25 @@ const CheckoutScreen = ({ navigation, route }) => {
       selectionMode: 'picker',
       returnTo: 'Checkout',
     });
+  };
+
+  const handleSelectSavedAddress = (address) => {
+    const locationData = {
+      fullAddress: address.fullAddress,
+      displayName: address.label || address.fullAddress,
+      area: address.area,
+      city: address.city,
+      state: address.state,
+      pincode: address.pincode,
+      country: address.country,
+      latitude: address.latitude,
+      longitude: address.longitude,
+      landmark: address.landmark,
+    };
+    setSelectedLocation(locationData);
+    setDeliveryAddress(address.fullAddress);
+    dispatch(persistSelectedAddress(locationData));
+    setShowAddressModal(false);
   };
 
   const handleCheckout = async () => {
@@ -265,6 +305,18 @@ const CheckoutScreen = ({ navigation, route }) => {
             </View>
             <Ionicons name="chevron-forward" size={20} color="#94A3B8" />
           </TouchableOpacity>
+          {savedAddresses.length > 0 && (
+            <TouchableOpacity
+              style={styles.savedAddressButton}
+              onPress={() => setShowAddressModal(true)}
+            >
+              <Ionicons name="bookmark-outline" size={18} color="#14A800" />
+              <Text style={styles.savedAddressButtonText}>
+                Select from saved addresses ({savedAddresses.length})
+              </Text>
+              <Ionicons name="chevron-forward" size={18} color="#94A3B8" />
+            </TouchableOpacity>
+          )}
         <TextInput
           style={styles.input}
             placeholder="Saved address label or custom address"
@@ -361,6 +413,65 @@ const CheckoutScreen = ({ navigation, route }) => {
           <Text style={styles.checkoutButtonText}>Place Order & Pay</Text>
         )}
       </TouchableOpacity>
+
+      {/* Saved Addresses Modal */}
+      <Modal
+        visible={showAddressModal}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setShowAddressModal(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Select Saved Address</Text>
+              <TouchableOpacity onPress={() => setShowAddressModal(false)}>
+                <Ionicons name="close" size={24} color="#0F172A" />
+              </TouchableOpacity>
+            </View>
+            {loadingAddresses ? (
+              <View style={styles.modalLoading}>
+                <ActivityIndicator size="large" color="#14A800" />
+              </View>
+            ) : savedAddresses.length === 0 ? (
+              <View style={styles.modalEmpty}>
+                <Ionicons name="bookmark-outline" size={48} color="#94A3B8" />
+                <Text style={styles.modalEmptyText}>No saved addresses</Text>
+                <Text style={styles.modalEmptySubtext}>
+                  Save addresses from your profile to use them here
+                </Text>
+              </View>
+            ) : (
+              <FlatList
+                data={savedAddresses}
+                keyExtractor={(item) => item._id}
+                renderItem={({ item }) => (
+                  <TouchableOpacity
+                    style={styles.addressOption}
+                    onPress={() => handleSelectSavedAddress(item)}
+                  >
+                    <View style={styles.addressOptionIcon}>
+                      <Ionicons name="home" size={20} color="#14A800" />
+                    </View>
+                    <View style={styles.addressOptionContent}>
+                      <Text style={styles.addressOptionLabel}>{item.label || 'Saved Address'}</Text>
+                      <Text style={styles.addressOptionAddress} numberOfLines={2}>
+                        {item.fullAddress}
+                      </Text>
+                      {item.isDefault && (
+                        <View style={styles.defaultBadge}>
+                          <Text style={styles.defaultBadgeText}>Default</Text>
+                        </View>
+                      )}
+                    </View>
+                    <Ionicons name="chevron-forward" size={20} color="#94A3B8" />
+                  </TouchableOpacity>
+                )}
+              />
+            )}
+          </View>
+        </View>
+      </Modal>
     </AdaptiveKeyboardView>
   );
 };
@@ -549,6 +660,111 @@ const styles = StyleSheet.create({
   codInfoText: {
     color: '#0F172A',
     flex: 1,
+  },
+  savedAddressButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 12,
+    padding: 14,
+    marginBottom: 16,
+    backgroundColor: '#F8FAFC',
+    gap: 10,
+  },
+  savedAddressButtonText: {
+    flex: 1,
+    fontSize: 15,
+    fontWeight: '600',
+    color: '#0F172A',
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    justifyContent: 'flex-end',
+  },
+  modalContent: {
+    backgroundColor: '#fff',
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    maxHeight: '80%',
+    paddingBottom: 20,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    padding: 20,
+    borderBottomWidth: 1,
+    borderBottomColor: '#E2E8F0',
+  },
+  modalTitle: {
+    fontSize: 20,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  modalLoading: {
+    padding: 40,
+    alignItems: 'center',
+  },
+  modalEmpty: {
+    padding: 40,
+    alignItems: 'center',
+  },
+  modalEmptyText: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#0F172A',
+    marginTop: 16,
+  },
+  modalEmptySubtext: {
+    fontSize: 14,
+    color: '#64748B',
+    marginTop: 8,
+    textAlign: 'center',
+  },
+  addressOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+    gap: 12,
+  },
+  addressOptionIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: '#F0FFF4',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  addressOptionContent: {
+    flex: 1,
+  },
+  addressOptionLabel: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#0F172A',
+    marginBottom: 4,
+  },
+  addressOptionAddress: {
+    fontSize: 14,
+    color: '#64748B',
+    lineHeight: 20,
+  },
+  defaultBadge: {
+    alignSelf: 'flex-start',
+    marginTop: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 4,
+    backgroundColor: '#F0FFF4',
+  },
+  defaultBadgeText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#14A800',
   },
 });
 

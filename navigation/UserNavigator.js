@@ -17,6 +17,8 @@ import ChangePasswordScreen from '../screens/user/ChangePasswordScreen';
 import UpdateProfileScreen from '../screens/user/UpdateProfileScreen';
 import LocationSelectionScreen from '../screens/user/LocationSelectionScreen';
 import EditAddressScreen from '../screens/user/EditAddressScreen';
+import ChatScreen from '../screens/user/ChatScreen';
+
 
 const Stack = createStackNavigator();
 const Tab = createBottomTabNavigator();
@@ -37,6 +39,7 @@ const OrdersStack = () => (
   <Stack.Navigator>
     <Stack.Screen name="OrdersMain" component={OrdersScreen} options={{ headerShown: false }} />
     <Stack.Screen name="OrderTracking" component={OrderTrackingScreen} />
+    <Stack.Screen name="Chat" component={ChatScreen} />
   </Stack.Navigator>
 );
 

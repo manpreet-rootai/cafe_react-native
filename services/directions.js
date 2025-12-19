@@ -1,9 +1,10 @@
 import axios from 'axios';
+import api from '../config/api';
 
 const GOOGLE_KEY =
   process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || null;
 
-const decodePolyline = (encoded) => {
+export const decodePolyline = (encoded) => {
   if (!encoded) return [];
   let index = 0;
   const len = encoded.length;
@@ -55,8 +56,33 @@ export const getRouteBetweenPoints = async (origin, destination) => {
     ],
     distanceText: null,
     durationText: null,
+    steps: [],
   };
 
+  try {
+    // Try backend API first (recommended)
+    const response = await api.get('/directions', {
+      params: {
+        originLat: origin.latitude,
+        originLng: origin.longitude,
+        destLat: destination.latitude,
+        destLng: destination.longitude,
+      },
+    });
+
+    if (response.data?.success && response.data.data) {
+      return {
+        coordinates: response.data.data.coordinates || fallback.coordinates,
+        distanceText: response.data.data.distance || null,
+        durationText: response.data.data.duration || null,
+        steps: response.data.data.steps || [],
+      };
+    }
+  } catch (error) {
+    console.warn('Backend directions API failed, trying direct Google API:', error.message);
+  }
+
+  // Fallback to direct Google API if backend fails
   if (!GOOGLE_KEY) {
     return fallback;
   }
@@ -83,10 +109,27 @@ export const getRouteBetweenPoints = async (origin, destination) => {
       return fallback;
     }
 
+    // Extract step-by-step instructions
+    const steps = leg?.steps?.map((step) => ({
+      instruction: step.html_instructions?.replace(/<[^>]*>/g, '') || step.instructions || '',
+      distance: step.distance?.text || '',
+      duration: step.duration?.text || '',
+      startLocation: step.start_location ? {
+        latitude: step.start_location.lat,
+        longitude: step.start_location.lng,
+      } : null,
+      endLocation: step.end_location ? {
+        latitude: step.end_location.lat,
+        longitude: step.end_location.lng,
+      } : null,
+      maneuver: step.maneuver || '',
+    })) || [];
+
     return {
       coordinates: decoded,
       distanceText: leg?.distance?.text || null,
       durationText: leg?.duration?.text || null,
+      steps: steps,
     };
   } catch (error) {
     console.warn('Directions API failed, using fallback polyline:', error.message);
@@ -96,5 +139,6 @@ export const getRouteBetweenPoints = async (origin, destination) => {
 
 export default {
   getRouteBetweenPoints,
+  decodePolyline,
 };
 

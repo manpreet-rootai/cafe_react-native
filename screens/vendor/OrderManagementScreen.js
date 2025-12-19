@@ -55,6 +55,19 @@ const OrderManagementScreen = ({ navigation }) => {
       <Text style={styles.customerName}>
         {item.userId?.name || 'Customer'}
       </Text>
+      {item.ratings?.food && (
+        <View style={styles.ratingContainer}>
+          <Ionicons name="star" size={16} color="#FFB800" />
+          <Text style={styles.ratingText}>
+            Food: {item.ratings.food.toFixed(1)}/5.0
+          </Text>
+          {item.ratings.comment && (
+            <Text style={styles.ratingComment} numberOfLines={1}>
+              "{item.ratings.comment}"
+            </Text>
+          )}
+        </View>
+      )}
       <View style={styles.orderFooter}>
         <Text style={styles.orderTotal}>${item.totalPrice.toFixed(2)}</Text>
         <Ionicons name="chevron-forward" size={20} color="#14A800" />
@@ -140,6 +153,27 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: '#666',
     marginBottom: 10,
+  },
+  ratingContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 10,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    backgroundColor: '#FFF9E6',
+    borderRadius: 8,
+    gap: 6,
+  },
+  ratingText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#0F172A',
+  },
+  ratingComment: {
+    fontSize: 12,
+    color: '#64748B',
+    fontStyle: 'italic',
+    flex: 1,
   },
   orderFooter: {
     flexDirection: 'row',

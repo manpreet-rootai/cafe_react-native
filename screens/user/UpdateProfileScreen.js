@@ -20,6 +20,7 @@ import * as ImagePicker from 'expo-image-picker';
 import SafeImage from '../../components/SafeImage';
 
 const UpdateProfileScreen = () => {
+  const imageMediaType = ImagePicker.MediaType ? ImagePicker.MediaType.Images : ImagePicker.MediaTypeOptions.Images;
   const navigation = useNavigation();
   const dispatch = useDispatch();
   const { user, token } = useSelector((state) => state.auth);
@@ -54,7 +55,7 @@ const UpdateProfileScreen = () => {
 
   const pickProfilePicture = async () => {
     const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      mediaTypes: imageMediaType,
       allowsEditing: true,
       aspect: [1, 1],
       quality: 0.8,
@@ -425,4 +426,3 @@ const styles = StyleSheet.create({
 });
 
 export default UpdateProfileScreen;
-

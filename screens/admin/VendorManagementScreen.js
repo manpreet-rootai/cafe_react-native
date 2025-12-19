@@ -27,6 +27,7 @@ const VendorManagementScreen = () => {
   const [selectedVendor, setSelectedVendor] = useState(null);
   const [resetPasswordModalVisible, setResetPasswordModalVisible] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [deletingVendorId, setDeletingVendorId] = useState(null);
 
   const [formData, setFormData] = useState({
     name: '',
@@ -168,6 +169,34 @@ const VendorManagementScreen = () => {
     }
   };
 
+  const confirmDeleteVendor = (vendor) => {
+    Alert.alert(
+      'Delete Vendor',
+      'This will permanently remove the vendor account, menu items and associated data. This action cannot be undone.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => handleDeleteVendor(vendor._id),
+        },
+      ]
+    );
+  };
+
+  const handleDeleteVendor = async (vendorId) => {
+    try {
+      setDeletingVendorId(vendorId);
+      await api.delete(`/admin/vendors/${vendorId}`);
+      Alert.alert('Deleted', 'Vendor removed permanently');
+      loadVendors();
+    } catch (error) {
+      Alert.alert('Error', error.response?.data?.message || 'Failed to delete vendor');
+    } finally {
+      setDeletingVendorId(null);
+    }
+  };
+
   const handleToggleStatus = async (vendor) => {
     try {
       await api.patch(`/admin/vendors/${vendor._id}`, {
@@ -265,6 +294,20 @@ const VendorManagementScreen = () => {
           <Text style={styles.actionButtonText}>
             {item.isActive ? 'Deactivate' : 'Activate'}
           </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.actionButton, styles.deleteButton]}
+          onPress={() => confirmDeleteVendor(item)}
+          disabled={deletingVendorId === item._id}
+        >
+          {deletingVendorId === item._id ? (
+            <ActivityIndicator size="small" color="#fff" />
+          ) : (
+            <>
+              <Ionicons name="trash" size={18} color="#fff" />
+              <Text style={[styles.actionButtonText, styles.deleteButtonText]}>Delete</Text>
+            </>
+          )}
         </TouchableOpacity>
       </View>
     </TouchableOpacity>
@@ -664,10 +707,13 @@ const VendorManagementScreen = () => {
 };
 
 const styles = StyleSheet.create({
+  // Screen
   container: {
     flex: 1,
     backgroundColor: '#F8FAFC',
   },
+
+  // Header
   header: {
     backgroundColor: '#14A800',
     paddingTop: 50,
@@ -690,32 +736,38 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
+
+  // List
   listContent: {
     padding: 15,
   },
+
+  // Vendor Card
   vendorCard: {
     backgroundColor: '#fff',
-    borderRadius: 12,
-    padding: 16,
-    marginBottom: 12,
+    borderRadius: 14,
+    padding: 18,
+    marginBottom: 14,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 3,
+    shadowOpacity: 0.08,
+    shadowRadius: 6,
+    elevation: 4,
   },
   vendorHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'flex-start',
-    marginBottom: 12,
+    marginBottom: 10,
   },
   vendorInfo: {
     flex: 1,
+    paddingRight: 10,
   },
   vendorName: {
     fontSize: 18,
-    fontWeight: 'bold',
+    fontWeight: '700',
     color: '#0F172A',
     marginBottom: 4,
   },
@@ -729,6 +781,8 @@ const styles = StyleSheet.create({
     color: '#64748B',
     fontWeight: '600',
   },
+
+  // Status Badge
   statusBadge: {
     paddingHorizontal: 12,
     paddingVertical: 6,
@@ -745,29 +799,44 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: '#0F172A',
   },
+
+  // Vendor Actions (2x2 Buttons)
   vendorActions: {
     flexDirection: 'row',
-    gap: 8,
-    marginTop: 8,
-    paddingTop: 12,
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    rowGap: 10,
+    marginTop: 14,
+    paddingTop: 14,
     borderTopWidth: 1,
     borderTopColor: '#F1F5F9',
   },
   actionButton: {
-    flex: 1,
+    width: '48%',
     flexDirection: 'row',
-    alignItems: 'center',
     justifyContent: 'center',
+    alignItems: 'center',
     gap: 6,
-    paddingVertical: 8,
-    borderRadius: 8,
+    paddingVertical: 10,
+    borderRadius: 10,
     backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+  },
+  deleteButton: {
+    backgroundColor: '#EF4444',
+    borderColor: '#EF4444',
   },
   actionButtonText: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '600',
     color: '#475569',
   },
+  deleteButtonText: {
+    color: '#fff',
+  },
+
+  // Empty State
   emptyState: {
     marginTop: 40,
     alignItems: 'center',
@@ -784,8 +853,17 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     fontSize: 14,
   },
+
+  // Modal
   modalContent: {
     maxHeight: 500,
+    paddingHorizontal: 18,
+  },
+  modalSubtitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#0F172A',
+    marginBottom: 12,
   },
   inputLabel: {
     fontSize: 14,
@@ -795,13 +873,16 @@ const styles = StyleSheet.create({
     marginTop: 12,
   },
   input: {
-    height: 50,
+    height: 48,
     borderRadius: 12,
     backgroundColor: '#F2F4F7',
     paddingHorizontal: 16,
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
     color: '#101828',
-    marginBottom: 4,
   },
+
+  // Checkbox
   checkboxRow: {
     marginTop: 12,
     marginBottom: 8,
@@ -816,6 +897,8 @@ const styles = StyleSheet.create({
     color: '#475569',
     fontWeight: '600',
   },
+
+  // Modal Actions
   modalActions: {
     flexDirection: 'row',
     gap: 12,
@@ -825,11 +908,8 @@ const styles = StyleSheet.create({
   modalButton: {
     flex: 1,
   },
-  modalSubtitle: {
-    fontSize: 14,
-    color: '#475569',
-    marginBottom: 16,
-  },
+
+  // Detail Rows
   detailRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',

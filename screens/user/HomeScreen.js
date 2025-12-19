@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+
 import {
   View,
   Text,
@@ -60,6 +61,8 @@ const HomeScreen = () => {
   const [favorites, setFavorites] = useState([]);
   const [currentLocation, setCurrentLocation] = useState(null);
   const [locationLoading, setLocationLoading] = useState(false);
+  const searchInputRef = useRef(null);
+  const [searchFocused, setSearchFocused] = useState(false);
 
   const socketRef = useRef(null);
 
@@ -264,6 +267,14 @@ const HomeScreen = () => {
     });
   }, [restaurants, selectedCategory, searchQuery, activeFilters]);
 
+  const sortedRestaurants = useMemo(() => {
+    const withStatus = filteredRestaurants.map((restaurant) => ({
+      ...restaurant,
+      isOpen: restaurant.isOpen !== false,
+    }));
+    return withStatus.sort((a, b) => Number(b.isOpen) - Number(a.isOpen));
+  }, [filteredRestaurants]);
+
   const toggleFilter = (filterId) => {
     setActiveFilters((prev) => {
       if (prev.includes(filterId)) {
@@ -300,10 +311,11 @@ const HomeScreen = () => {
     const distance = calculateDistance(item);
     const isFavorite = favorites.includes(item._id);
     const bestOffer = item.offers?.[0];
+    const isOpen = item.isOpen !== false;
 
     return (
       <TouchableOpacity
-        style={styles.restaurantCard}
+        style={[styles.restaurantCard, !isOpen && styles.restaurantCardClosed]}
         onPress={() => navigation.navigate('RestaurantDetail', { restaurantId: item._id })}
       >
         <View style={styles.bannerWrapper}>
@@ -345,6 +357,25 @@ const HomeScreen = () => {
           </View>
         </View>
 
+        <View style={styles.statusRow}>
+          <View
+            style={[
+              styles.statusBadge,
+              isOpen ? styles.statusBadgeOpen : styles.statusBadgeClosed,
+            ]}
+          >
+            <Text style={isOpen ? styles.statusBadgeTextOpen : styles.statusBadgeTextClosed}>
+              {isOpen ? 'Open' : 'Closed'}
+            </Text>
+          </View>
+          {distance && (
+            <View style={styles.detailItem}>
+              <Ionicons name="navigate-outline" size={14} color="#475569" />
+              <Text style={styles.detailText}>{distance} km</Text>
+            </View>
+          )}
+        </View>
+
         <Text style={styles.restaurantMeta} numberOfLines={1}>
           {item.cuisines?.length ? item.cuisines.join(' • ') : 'Chef curated menu'}
         </Text>
@@ -354,12 +385,6 @@ const HomeScreen = () => {
             <Ionicons name="time-outline" size={14} color="#475569" />
             <Text style={styles.detailText}>{item.averageDeliveryTime || '30-35 mins'}</Text>
           </View>
-          {distance && (
-            <View style={styles.detailItem}>
-              <Ionicons name="navigate-outline" size={14} color="#475569" />
-              <Text style={styles.detailText}>{distance} km</Text>
-            </View>
-          )}
           <View style={styles.detailItem}>
             <Ionicons name="cash-outline" size={14} color="#475569" />
             <Text style={styles.detailText}>₹{item.priceForOne || 200} for one</Text>
@@ -419,10 +444,13 @@ const HomeScreen = () => {
       <View style={styles.searchBar}>
         <Ionicons name="search-outline" size={18} color="#94A3B8" />
         <TextInput
+          ref={searchInputRef}
           style={styles.searchInput}
           placeholder="Search restaurant or dish"
           value={searchQuery}
           onChangeText={setSearchQuery}
+          onFocus={() => setSearchFocused(true)}
+          onBlur={() => setSearchFocused(false)}
         />
         {searchQuery ? (
           <TouchableOpacity onPress={() => setSearchQuery('')}>
@@ -528,7 +556,12 @@ const HomeScreen = () => {
         </TouchableOpacity>
         <TouchableOpacity
           style={styles.cartRemoveButton}
-          onPress={() => dispatch(clearCart())}
+          onPress={() =>
+            Alert.alert('Clear cart?', 'This will remove all items from your cart.', [
+              { text: 'Cancel', style: 'cancel' },
+              { text: 'Clear', style: 'destructive', onPress: () => dispatch(clearCart()) },
+            ])
+          }
         >
           <Ionicons name="trash-outline" size={18} color="#fff" />
         </TouchableOpacity>
@@ -536,9 +569,15 @@ const HomeScreen = () => {
     );
   };
 
+  useEffect(() => {
+    if (searchFocused && searchInputRef.current) {
+      searchInputRef.current.focus();
+    }
+  }, [searchQuery, searchFocused]);
+
   const safeRestaurants = useMemo(
-    () => filteredRestaurants.filter((item) => item && typeof item === 'object'),
-    [filteredRestaurants]
+    () => sortedRestaurants.filter((item) => item && typeof item === 'object'),
+    [sortedRestaurants]
   );
 
   return (
@@ -749,6 +788,9 @@ const styles = StyleSheet.create({
     shadowRadius: 18,
     elevation: 3,
   },
+  restaurantCardClosed: {
+    opacity: 0.85,
+  },
   bannerWrapper: {
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
@@ -814,6 +856,34 @@ const styles = StyleSheet.create({
   ratingCount: {
     color: '#fff',
     fontSize: 10,
+  },
+  statusRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingTop: 8,
+  },
+  statusBadge: {
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  statusBadgeOpen: {
+    backgroundColor: '#DCFCE7',
+  },
+  statusBadgeClosed: {
+    backgroundColor: '#FEE2E2',
+  },
+  statusBadgeTextOpen: {
+    color: '#15803D',
+    fontWeight: '700',
+    fontSize: 12,
+  },
+  statusBadgeTextClosed: {
+    color: '#B91C1C',
+    fontWeight: '700',
+    fontSize: 12,
   },
   restaurantMeta: {
     paddingHorizontal: 16,

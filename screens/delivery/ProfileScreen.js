@@ -9,9 +9,11 @@ import {
   Switch,
   Alert,
   ActivityIndicator,
+  Platform,
+  ActionSheetIOS,
 } from 'react-native';
 import { useDispatch, useSelector } from 'react-redux';
-import { logout } from '../../redux/slices/authSlice';
+import { logout, getMe, setCredentials } from '../../redux/slices/authSlice';
 import {
   fetchDeliveryProfile,
   updateDeliveryProfile,
@@ -21,8 +23,10 @@ import SafeImage from '../../components/SafeImage';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
+import api from '../../config/api';
 
 const DeliveryProfileScreen = () => {
+  const imageMediaType = ImagePicker.MediaType ? ImagePicker.MediaType.Images : ImagePicker.MediaTypeOptions.Images;
   const dispatch = useDispatch();
   const { user } = useSelector((state) => state.auth);
   const {
@@ -32,6 +36,7 @@ const DeliveryProfileScreen = () => {
   } = useSelector((state) => state.delivery);
 
   const [form, setForm] = useState({
+    name: '',
     phone: '',
     vehicleType: '',
     vehicleNumber: '',
@@ -41,6 +46,9 @@ const DeliveryProfileScreen = () => {
     isAvailable: true,
   });
   const [profileImage, setProfileImage] = useState(null);
+  const [previewImage, setPreviewImage] = useState(null);
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const { token } = useSelector((state) => state.auth);
 
   useEffect(() => {
     dispatch(fetchDeliveryProfile());
@@ -49,6 +57,7 @@ const DeliveryProfileScreen = () => {
   useEffect(() => {
     if (profile) {
       setForm({
+        name: profile.name || user?.name || '',
         phone: profile.phone || '',
         vehicleType: profile.deliveryInfo?.vehicleType || '',
         vehicleNumber: profile.deliveryInfo?.vehicleNumber || '',
@@ -60,30 +69,183 @@ const DeliveryProfileScreen = () => {
             ? profile.deliveryInfo.isAvailable
             : true,
       });
-      setProfileImage(
-        profile.deliveryInfo?.profileImage ||
-          profile.profilePicture ||
-          null
+      // Use profilePicture from user model (main source of truth)
+      const imageUrl = profile.profilePicture || profile.deliveryInfo?.profileImage || null;
+      setProfileImage(imageUrl);
+      setPreviewImage(null);
+    }
+  }, [profile, user]);
+
+  // Request camera permission
+  const requestCameraPermission = async () => {
+    const { status } = await ImagePicker.requestCameraPermissionsAsync();
+    if (status !== 'granted') {
+      Alert.alert(
+        'Permission Required',
+        'Please grant camera permission to take photos.',
+        [{ text: 'OK' }]
+      );
+      return false;
+    }
+    return true;
+  };
+
+  // Request media library permission
+  const requestMediaLibraryPermission = async () => {
+    const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (status !== 'granted') {
+      Alert.alert(
+        'Permission Required',
+        'Please grant photo library permission to select photos.',
+        [{ text: 'OK' }]
+      );
+      return false;
+    }
+    return true;
+  };
+
+  // Open camera to take photo
+  const openCamera = async () => {
+    const hasPermission = await requestCameraPermission();
+    if (!hasPermission) return;
+
+    try {
+      const result = await ImagePicker.launchCameraAsync({
+        mediaTypes: imageMediaType,
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.8,
+      });
+
+      if (!result.canceled && result.assets && result.assets.length > 0) {
+        setPreviewImage(result.assets[0]);
+        await uploadProfilePhoto(result.assets[0]);
+      }
+    } catch (error) {
+      console.error('Error opening camera:', error);
+      Alert.alert('Error', 'Failed to open camera. Please try again.');
+    }
+  };
+
+  // Open gallery to pick photo
+  const openGallery = async () => {
+    const hasPermission = await requestMediaLibraryPermission();
+    if (!hasPermission) return;
+
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: imageMediaType,
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.8,
+      });
+
+      if (!result.canceled && result.assets && result.assets.length > 0) {
+        setPreviewImage(result.assets[0]);
+        await uploadProfilePhoto(result.assets[0]);
+      }
+    } catch (error) {
+      console.error('Error opening gallery:', error);
+      Alert.alert('Error', 'Failed to open gallery. Please try again.');
+    }
+  };
+
+  // Show action sheet to choose camera or gallery
+  const handleImagePick = () => {
+    if (Platform.OS === 'ios') {
+      ActionSheetIOS.showActionSheetWithOptions(
+        {
+          options: ['Cancel', 'Take Photo', 'Choose from Gallery'],
+          cancelButtonIndex: 0,
+        },
+        (buttonIndex) => {
+          if (buttonIndex === 1) {
+            openCamera();
+          } else if (buttonIndex === 2) {
+            openGallery();
+          }
+        }
+      );
+    } else {
+      Alert.alert(
+        'Select Photo',
+        'Choose an option',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Take Photo', onPress: openCamera },
+          { text: 'Choose from Gallery', onPress: openGallery },
+        ],
+        { cancelable: true }
       );
     }
-  }, [profile]);
+  };
 
-  const pickImage = async () => {
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
-      allowsEditing: true,
-      aspect: [1, 1],
-      quality: 0.8,
-    });
+  // Upload profile photo to backend
+  const uploadProfilePhoto = async (imageAsset) => {
+    if (!imageAsset || !imageAsset.uri) {
+      Alert.alert('Error', 'Invalid image selected');
+      return;
+    }
 
-    if (!result.canceled) {
-      setProfileImage(result.assets[0]);
+    setUploadingImage(true);
+    try {
+      const formData = new FormData();
+      formData.append('profile_image', {
+        uri: imageAsset.uri,
+        type: imageAsset.type || 'image/jpeg',
+        name: imageAsset.uri.split('/').pop() || 'profile.jpg',
+      });
+
+      const response = await api.post('/user/upload-profile-photo', formData, {
+        headers: {
+          'Content-Type': 'multipart/form-data',
+        },
+      });
+
+      if (response.data.success) {
+        const newProfilePicture = response.data.data?.profilePicture || response.data.profilePicture;
+        
+        // Update Redux store with new profile picture
+        dispatch(
+          setCredentials({
+            token: token,
+            user: {
+              ...user,
+              profilePicture: newProfilePicture,
+            },
+          })
+        );
+
+        // Refresh user data to get latest from server
+        await dispatch(getMe());
+        
+        // Update local state with the new profile picture
+        setProfileImage(newProfilePicture);
+        setPreviewImage(null);
+        
+        Alert.alert('Success', 'Profile picture updated successfully');
+      }
+    } catch (error) {
+      console.error('Error uploading profile photo:', error);
+      Alert.alert(
+        'Error',
+        error.response?.data?.message || 'Failed to upload profile picture. Please try again.'
+      );
+      setPreviewImage(null);
+    } finally {
+      setUploadingImage(false);
     }
   };
 
   const handleSave = async () => {
     try {
       const data = new FormData();
+      
+      // Add name if changed
+      if (form.name && form.name !== user?.name) {
+        data.append('name', form.name);
+      }
+      
       data.append('phone', form.phone);
       data.append('vehicleType', form.vehicleType);
       data.append('vehicleNumber', form.vehicleNumber);
@@ -101,6 +263,21 @@ const DeliveryProfileScreen = () => {
       }
 
       await dispatch(updateDeliveryProfile(data)).unwrap();
+      
+      // Update Redux store with new name if changed
+      if (form.name && form.name !== user?.name) {
+        dispatch(
+          setCredentials({
+            token: token,
+            user: {
+              ...user,
+              name: form.name,
+            },
+          })
+        );
+        await dispatch(getMe());
+      }
+      
       Alert.alert('Success', 'Profile updated successfully');
       dispatch(fetchDeliveryProfile());
     } catch (error) {
@@ -156,8 +333,22 @@ const DeliveryProfileScreen = () => {
   return (
     <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: 40 }}>
       <View style={styles.header}>
-        <TouchableOpacity style={styles.avatar} onPress={pickImage}>
-          {profileImage ? (
+        <TouchableOpacity 
+          style={styles.avatar} 
+          onPress={handleImagePick}
+          disabled={uploadingImage}
+        >
+          {previewImage ? (
+            <SafeImage
+              source={previewImage.uri}
+              style={styles.avatarImage}
+              placeholder={
+                <Text style={styles.avatarInitial}>
+                  {user?.name?.charAt(0)?.toUpperCase() || 'D'}
+                </Text>
+              }
+            />
+          ) : profileImage ? (
             <SafeImage
               source={typeof profileImage === 'string' ? profileImage : profileImage.uri}
               style={styles.avatarImage}
@@ -172,8 +363,12 @@ const DeliveryProfileScreen = () => {
               {user?.name?.charAt(0)?.toUpperCase() || 'D'}
             </Text>
           )}
-          <View style={styles.cameraBadge}>
-            <Ionicons name="camera" size={16} color="#fff" />
+          <View style={styles.avatarOverlay}>
+            {uploadingImage ? (
+              <ActivityIndicator size="small" color="#fff" />
+            ) : (
+              <Ionicons name="camera" size={20} color="#fff" />
+            )}
           </View>
         </TouchableOpacity>
         <Text style={styles.name}>{user?.name}</Text>
@@ -223,7 +418,13 @@ const DeliveryProfileScreen = () => {
       </View>
 
       <View style={styles.section}>
-        <Text style={styles.sectionTitle}>Contact Details</Text>
+        <Text style={styles.sectionTitle}>Personal Information</Text>
+        <TextInput
+          style={styles.input}
+          placeholder="Full Name"
+          value={form.name}
+          onChangeText={(text) => setForm((prev) => ({ ...prev, name: text }))}
+        />
         <TextInput
           style={styles.input}
           placeholder="Phone number"
@@ -324,6 +525,19 @@ const styles = StyleSheet.create({
     fontSize: 36,
     fontWeight: '700',
     color: '#fff',
+  },
+  avatarOverlay: {
+    position: 'absolute',
+    bottom: 0,
+    right: 0,
+    backgroundColor: '#14A800',
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 2,
+    borderColor: '#fff',
   },
   cameraBadge: {
     position: 'absolute',
@@ -457,4 +671,3 @@ const styles = StyleSheet.create({
 });
 
 export default DeliveryProfileScreen;
-

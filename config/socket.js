@@ -1,15 +1,48 @@
-import io from 'socket.io-client';
+﻿import io from 'socket.io-client';
 import { Platform } from 'react-native';
 
 // Get base URL for socket connection (same as API)
-const DEFAULT_IP_ADDRESS = '192.168.1.6'; // ⚠️ CHANGE THIS TO YOUR COMPUTER'S IP
+// Use environment variable EXPO_PUBLIC_LOCAL_IP when testing on local devices.
+// If running Android emulator use 10.0.2.2 automatically.
+const DEFAULT_NGROK_URL = 'https://exotoxic-nongrounding-loree.ngrok-free.dev';
+const DEFAULT_IP_ADDRESS = process.env.EXPO_PUBLIC_LOCAL_IP || '192.168.1.4';
+const LEGACY_IPS = ['192.168.1.6'];
 const API_PORT = '4000';
 
+const replaceLegacyIP = (url) => {
+  if (!url) return url;
+
+  let normalized = url;
+  LEGACY_IPS.forEach((legacyIp) => {
+    if (legacyIp !== DEFAULT_IP_ADDRESS && normalized.includes(legacyIp)) {
+      normalized = normalized.replace(legacyIp, DEFAULT_IP_ADDRESS);
+    }
+  });
+  return normalized;
+};
+
+const normalizeBaseUrl = (url) => {
+  if (!url) return url;
+  let normalized = replaceLegacyIP(url);
+  normalized = normalized.replace(/\/api\/?$/, '');
+  normalized = normalized.replace(/\/$/, '');
+  return normalized;
+};
+
 const getSocketURL = () => {
-  // Use same logic as API config
-  if (process.env.API_BASE_URL) {
-    return process.env.API_BASE_URL.replace('/api', '');
-  }
+  // Prefer explicit ngrok/socket env vars so real devices work across networks.
+  const envUrl =
+    process.env.EXPO_PUBLIC_SOCKET_URL ||
+    process.env.EXPO_PUBLIC_NGROK_URL ||
+    process.env.EXPO_PUBLIC_API_BASE_URL ||
+    process.env.EXPO_PUBLIC_API_URL ||
+    process.env.API_BASE_URL;
+
+  if (envUrl) return normalizeBaseUrl(envUrl);
+
+  // Default to ngrok unless explicitly opting into LAN sockets.
+  const useLocal = process.env.EXPO_PUBLIC_USE_LOCAL_SOCKET === 'true';
+  if (!useLocal) return DEFAULT_NGROK_URL;
 
   // Default based on platform
   if (Platform.OS === 'android') {
@@ -19,18 +52,23 @@ const getSocketURL = () => {
     if (isEmulator) {
       return `http://10.0.2.2:${API_PORT}`;
     } else {
-      return `http://${DEFAULT_IP_ADDRESS}:${API_PORT}`;
+      return normalizeBaseUrl(`http://${DEFAULT_IP_ADDRESS}:${API_PORT}`);
     }
   } else if (Platform.OS === 'ios') {
-    return `http://${DEFAULT_IP_ADDRESS}:${API_PORT}`;
+    return normalizeBaseUrl(`http://${DEFAULT_IP_ADDRESS}:${API_PORT}`);
   }
 
-  return `http://${DEFAULT_IP_ADDRESS}:${API_PORT}`;
+  return normalizeBaseUrl(`http://${DEFAULT_IP_ADDRESS}:${API_PORT}`);
 };
 
 // Create socket instance
 let socket = null;
 let socketURL = null;
+
+const shouldSendNgrokBypassHeader = (baseUrl) => {
+  const url = (baseUrl || '').toLowerCase();
+  return url.includes('ngrok');
+};
 
 export const initializeSocket = () => {
   if (socket?.connected) {
@@ -39,17 +77,35 @@ export const initializeSocket = () => {
   }
 
   try {
+    if (socket) {
+      try {
+        socket.removeAllListeners();
+        socket.disconnect();
+      } catch (_) {
+        // best-effort cleanup
+      }
+      socket = null;
+    }
+
     socketURL = getSocketURL();
     console.log('🔌 Initializing Socket.IO connection to:', socketURL);
-    
+
+    const extraHeaders = shouldSendNgrokBypassHeader(socketURL)
+      ? { 'ngrok-skip-browser-warning': 'true' }
+      : undefined;
+
     socket = io(socketURL, {
-      transports: ['websocket', 'polling'],
+      path: process.env.EXPO_PUBLIC_SOCKET_PATH || '/socket.io',
+      transports: ['polling'],
+      upgrade: false,
       reconnection: true,
       reconnectionDelay: 1000,
       reconnectionDelayMax: 5000,
       reconnectionAttempts: Infinity, // Keep trying to reconnect
       timeout: 20000,
-      forceNew: false, // Reuse connection if possible
+      forceNew: true, // Avoid stale connections (especially with ngrok URL changes)
+      multiplex: false,
+      extraHeaders,
     });
 
     socket.on('connect', () => {
@@ -127,6 +183,11 @@ export const disconnectSocket = () => {
       clearInterval(socket._heartbeatInterval);
       socket._heartbeatInterval = null;
     }
+    try {
+      socket.removeAllListeners();
+    } catch (_) {
+      // ignore
+    }
     socket.disconnect();
     socket = null;
   }
@@ -137,4 +198,3 @@ export default {
   getSocket,
   disconnectSocket,
 };
-

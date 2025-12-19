@@ -11,15 +11,20 @@ import {
   TextInput,
 } from 'react-native';
 import MapView, { Marker, Polyline, AnimatedRegion } from 'react-native-maps';
+import { PROVIDER_GOOGLE } from 'react-native-maps';
 import { useDispatch, useSelector } from 'react-redux';
 import { fetchOrder, submitOrderRating } from '../../redux/slices/orderSlice';
 import { getMe } from '../../redux/slices/authSlice';
 import { initializeSocket, getSocket } from '../../config/socket';
+// decodePolyline moved to server + @mapbox/polyline for socket updates, keep local helper in services for direct calls
 import { Ionicons } from '@expo/vector-icons';
 import * as Location from 'expo-location';
 import { CustomModal, ActionButton } from '../../components/Modal';
 import api from '../../config/api';
-import { getRouteBetweenPoints } from '../../services/directions';
+import { getRouteBetweenPoints, decodePolyline } from '../../services/directions';
+import DeliveryStatusCard from '../../components/DeliveryStatusCard';
+import DeliveryPartnerCard from '../../components/DeliveryPartnerCard';
+import DeliveryAddressCard from '../../components/DeliveryAddressCard';
 
 const OrderTrackingScreen = ({ route, navigation }) => {
   // Safe navigation params access
@@ -35,7 +40,6 @@ const OrderTrackingScreen = ({ route, navigation }) => {
   const [isTracking, setIsTracking] = useState(false);
   const [hasArrivedNotificationSent, setHasArrivedNotificationSent] = useState(false);
   const mapRef = useRef(null);
-  const locationWatcher = useRef(null);
   const locationSubscription = useRef(null);
   const isDeliveryPartner = user?.role === 'delivery_partner';
   const [userFetchAttempted, setUserFetchAttempted] = useState(false);
@@ -72,8 +76,11 @@ const OrderTrackingScreen = ({ route, navigation }) => {
       longitudeDelta: 0.01,
     })
   ).current;
-  const [driverRoute, setDriverRoute] = useState(null);
-  const driverRouteCacheRef = useRef(null);
+  const [path, setPath] = useState([]);
+  const [routeWarning, setRouteWarning] = useState(null);
+  const [eta, setEta] = useState('');
+  const [distance, setDistance] = useState('');
+  const pathCacheRef = useRef(null);
 
   // Memoize driver location updates to prevent unnecessary re-renders
   useEffect(() => {
@@ -92,23 +99,23 @@ const OrderTrackingScreen = ({ route, navigation }) => {
       
       // Only animate if location changed significantly (more than 0.0001 degrees)
       if (latDiff > 0.0001 || lonDiff > 0.0001) {
-        driverAnimatedRegion.timing({
-          latitude: driverLocation.latitude,
-          longitude: driverLocation.longitude,
-          duration: duration,
-          useNativeDriver: false,
-        }).start();
+      driverAnimatedRegion.timing({
+        latitude: driverLocation.latitude,
+        longitude: driverLocation.longitude,
+        duration: duration,
+        useNativeDriver: false,
+      }).start();
 
         // Update map region to follow driver smoothly (only for customers)
-        if (mapRef.current && !isDeliveryPartner) {
-          mapRef.current.animateToRegion({
-            latitude: driverLocation.latitude,
-            longitude: driverLocation.longitude,
-            latitudeDelta: 0.01,
-            longitudeDelta: 0.01,
-          }, duration);
-        }
+      if (mapRef.current && !isDeliveryPartner) {
+        mapRef.current.animateToRegion({
+          latitude: driverLocation.latitude,
+          longitude: driverLocation.longitude,
+          latitudeDelta: 0.01,
+          longitudeDelta: 0.01,
+        }, duration);
       }
+    }
     }
   }, [driverLocation?.latitude, driverLocation?.longitude, driverAnimatedRegion, isDeliveryPartner]);
 
@@ -168,9 +175,6 @@ const OrderTrackingScreen = ({ route, navigation }) => {
         await initializeSocketConnection();
         
         // Request location permission (doesn't require user._id)
-        if (!isDeliveryPartner) {
-          await requestLocationPermission();
-        }
       } catch (error) {
         console.error('Error initializing order tracking:', error);
       }
@@ -185,15 +189,10 @@ const OrderTrackingScreen = ({ route, navigation }) => {
       const socket = getSocket();
       if (socket) {
         socket.off('updateDriverLocation');
-        socket.off('send_location_to_user');
-        socket.off('updateCustomerLocation');
-        socket.off('send_location_to_delivery_partner');
+        socket.off('partner_location_update');
+        socket.off('orderRouteUpdated');
         socket.off('connect');
         socket.off('disconnect');
-      }
-      if (locationWatcher.current) {
-        locationWatcher.current.remove();
-        locationWatcher.current = null;
       }
     };
   }, [orderId, initialized, dispatch, isDeliveryPartner]);
@@ -336,16 +335,30 @@ const OrderTrackingScreen = ({ route, navigation }) => {
       4
     )}-${destination.longitude.toFixed(4)}`;
 
-    if (driverRouteCacheRef.current === key && driverRoute?.coordinates?.length) {
+    if (pathCacheRef.current === key && path?.length) {
       return;
     }
 
-    driverRouteCacheRef.current = key;
+    pathCacheRef.current = key;
 
     const fetchRoute = async () => {
       const route = await getRouteBetweenPoints(origin, destination);
       if (!isCancelled && route) {
-        setDriverRoute(route);
+        // prefer encoded polyline from route, otherwise use coordinates if it's a real route (len > 2)
+            if (route.polyline) {
+          try {
+            const decoded = decodePolyline(route.polyline);
+            const coords = decoded.map((p) => ({ latitude: p.latitude, longitude: p.longitude }));
+            setPath(coords);
+          } catch (e) {
+            // fall back to coordinates if polyline decode fails
+            if (route.coordinates) setPath(route.coordinates || []);
+          }
+        } else if (route.coordinates && route.coordinates.length > 2) {
+          setPath(route.coordinates || []);
+        }
+        setEta(route.duration || route.durationText || '');
+        setDistance(route.distance || route.distanceText || '');
       }
     };
 
@@ -400,20 +413,7 @@ const OrderTrackingScreen = ({ route, navigation }) => {
           setSocketConnected(false);
         });
 
-        if (isDeliveryPartner) {
-          const handleCustomerUpdate = (data) => {
-            if (data.orderId === orderId && data.location) {
-              console.log('📍 Customer location received:', data.location);
-              setCustomerLocation({
-                latitude: data.location.latitude,
-                longitude: data.location.longitude,
-              });
-            }
-          };
-
-          socket.on('updateCustomerLocation', handleCustomerUpdate);
-          socket.on('send_location_to_delivery_partner', handleCustomerUpdate);
-        } else {
+        if (!isDeliveryPartner) {
           const handleDriverUpdate = (data) => {
             // Safe validation of socket data
             if (!data || !data.orderId || data.orderId !== orderId || !data.location) {
@@ -432,22 +432,61 @@ const OrderTrackingScreen = ({ route, navigation }) => {
               return;
             }
 
-            console.log('🚴 Driver location update received:', {
+              console.log('🚴 Driver location update received:', {
               latitude: latitude,
               longitude: longitude,
               speed: speed || 0,
-            });
+              });
 
-            const newDriverLocation = {
+                const newDriverLocation = {
               latitude,
               longitude,
               heading: heading || 0,
               speed: speed || 0,
-            };
+                };
 
-            setDriverLocation(newDriverLocation);
+                setDriverLocation(newDriverLocation);
 
             // Smooth map update without full re-render
+                if (mapRef.current) {
+                mapRef.current.animateToRegion(
+                  {
+                    latitude: newDriverLocation.latitude,
+                    longitude: newDriverLocation.longitude,
+                    latitudeDelta: 0.01,
+                    longitudeDelta: 0.01,
+                  },
+                  1000
+                );
+              }
+          };
+
+          socket.on('updateDriverLocation', handleDriverUpdate);
+          
+          // Listen to partner_location_update event (new WebSocket event)
+          socket.on('partner_location_update', (data) => {
+            if (!data || !data.orderId || data.orderId !== orderId) {
+              return;
+            }
+            
+            const { latitude, longitude } = data;
+            
+            if (typeof latitude !== 'number' || typeof longitude !== 'number' ||
+                isNaN(latitude) || isNaN(longitude) ||
+                latitude < -90 || latitude > 90 ||
+                longitude < -180 || longitude > 180) {
+              return;
+            }
+            
+            const newDriverLocation = {
+              latitude,
+              longitude,
+              heading: 0,
+              speed: 0,
+            };
+            
+            setDriverLocation(newDriverLocation);
+            
             if (mapRef.current) {
               mapRef.current.animateToRegion(
                 {
@@ -459,27 +498,116 @@ const OrderTrackingScreen = ({ route, navigation }) => {
                 1000
               );
             }
-          };
+          });
 
-          socket.on('updateDriverLocation', handleDriverUpdate);
-          socket.on('send_location_to_user', handleDriverUpdate);
-
-          // Listen for order arrival notification
           if (user?._id) {
             socket.on(`orderArrived:${user._id}`, (data) => {
               if (data?.orderId === orderId) {
-                Alert.alert('Order Arrived!', 'Your order has arrived at your location.');
-              }
-            });
+              Alert.alert('Order Arrived!', 'Your order has arrived at your location.');
+            }
+          });
 
-            // Listen for order delivered notification
             socket.on(`orderDelivered:${user._id}`, (data) => {
               if (data?.orderId === orderId) {
-                Alert.alert('Order Delivered!', 'Your order has been delivered. Thank you!');
-              }
-            });
+              Alert.alert('Order Delivered!', 'Your order has been delivered. Thank you!');
+            }
+          });
           }
         }
+
+        // Listen for server-sent route updates for this order
+        socket.on('orderRouteUpdated', (data) => {
+          console.debug && console.debug('socket: orderRouteUpdated (customer)', { orderId, hasPolyline: !!data?.polyline, coordsCount: data?.coordinates?.length || 0 });
+          try {
+            if (!data) return;
+
+            // Prefer coordinates array if server included them, otherwise decode polyline
+            let pathCoords = [];
+            if (Array.isArray(data.coordinates) && data.coordinates.length) {
+              pathCoords = data.coordinates.map((p) => ({ latitude: p.latitude, longitude: p.longitude }));
+            } else if (data.polyline) {
+              const decoded = decodePolyline(data.polyline || '');
+              pathCoords = decoded.map((p) => ({ latitude: p.latitude, longitude: p.longitude }));
+            }
+
+            // update driver location if provided
+            if (data.driverLoc && data.driverLoc.latitude && data.driverLoc.longitude) {
+              setDriverLocation({
+                latitude: data.driverLoc.latitude,
+                longitude: data.driverLoc.longitude,
+                heading: data.driverLoc.heading || 0,
+                speed: data.driverLoc.speed || 0,
+              });
+            }
+
+            if (pathCoords.length) {
+              setPath(pathCoords);
+              if (mapRef.current && pathCoords.length > 2) {
+                mapRef.current.fitToCoordinates(pathCoords, {
+                  edgePadding: { top: 80, right: 80, bottom: 80, left: 80 },
+                  animated: true,
+                });
+              }
+            }
+
+            setEta(data.duration || '');
+            setDistance(data.distance || '');
+            setRouteWarning(data.warning || null);
+          } catch (err) {
+            console.warn('Failed to handle orderRouteUpdated on customer screen:', err.message);
+          }
+        });
+
+        // Support alternate driver-route update event names that may include polyline
+        socket.on('driver-location-update', (data) => {
+          console.debug && console.debug('socket: driver-location-update (customer)', { orderId, hasPolyline: !!data?.polyline, coordsCount: data?.coordinates?.length || 0 });
+          try {
+            if (!data || (data.orderId && data.orderId !== orderId)) return;
+
+            // Update ETA/distance if provided
+            if (data.duration) setEta(data.duration);
+            if (data.distance) setDistance(data.distance);
+            setRouteWarning(data.warning || null);
+
+            // Update driver location if provided
+            if (data.driverLoc || data.location) {
+              const dl = data.driverLoc || data.location;
+              if (dl && typeof dl.latitude === 'number' && typeof dl.longitude === 'number') {
+                setDriverLocation({
+                  latitude: dl.latitude,
+                  longitude: dl.longitude,
+                  heading: dl.heading || 0,
+                  speed: dl.speed || 0,
+                });
+              }
+            }
+
+            // Polyline or coordinates might be present directly
+            let pathCoords = [];
+            if (Array.isArray(data.coordinates) && data.coordinates.length) {
+              pathCoords = data.coordinates.map((p) => ({ latitude: p.latitude, longitude: p.longitude }));
+            } else {
+              const poly = data.polyline || data.route?.polyline || '';
+              if (poly) {
+                const decoded = decodePolyline(poly);
+                pathCoords = decoded.map((p) => ({ latitude: p.latitude, longitude: p.longitude }));
+              }
+            }
+            if (pathCoords.length) {
+              setPath(pathCoords);
+              // Fit map to route if it's a valid path
+              if (mapRef.current && pathCoords.length > 2) {
+                try {
+                  mapRef.current.fitToCoordinates(pathCoords, { edgePadding: { top: 100, right: 80, bottom: 100, left: 80 }, animated: true });
+                } catch (e) {
+                  // ignore
+                }
+              }
+            }
+          } catch (err) {
+            console.warn('Failed to handle driver-location-update on customer screen:', err.message);
+          }
+        });
 
         socket.on('orderStatusUpdate', (data) => {
           if (data?.orderId === orderId) {
@@ -502,59 +630,6 @@ const OrderTrackingScreen = ({ route, navigation }) => {
         });
       }
     });
-  };
-
-  const requestLocationPermission = async () => {
-    try {
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status === 'granted') {
-        await startWatchingLocation();
-      } else {
-        Alert.alert('Permission Denied', 'Location permission is required to show your position on the map');
-      }
-    } catch (err) {
-      console.warn('Error requesting location permission:', err);
-    }
-  };
-
-  const startWatchingLocation = async () => {
-    if (locationWatcher.current) {
-      await locationWatcher.current.remove();
-      locationWatcher.current = null;
-    }
-
-    if (isDeliveryPartner) {
-      // Delivery partner tracking is handled separately
-      return;
-    }
-
-    locationWatcher.current = await Location.watchPositionAsync(
-      {
-        accuracy: Location.Accuracy.High,
-        timeInterval: 4000,
-        distanceInterval: 10,
-      },
-      (location) => {
-        const { latitude, longitude } = location.coords;
-        setCustomerLocation({ latitude, longitude });
-
-        const socket = getSocket();
-        // Only send location if we have user._id, otherwise wait for it
-        if (socket && socket.connected && user?._id && orderId) {
-          const payload = {
-            customerId: user._id,
-            orderId,
-            latitude,
-            longitude,
-          };
-          socket.emit('customerLocation', payload);
-          socket.emit('update_user_location', payload);
-        } else if (socket && socket.connected && orderId && !user?._id) {
-          // Log that we're waiting for user._id
-          console.log('⏳ Waiting for user._id to send location update');
-        }
-      }
-    );
   };
 
   const startDeliveryTracking = async () => {
@@ -716,15 +791,15 @@ const OrderTrackingScreen = ({ route, navigation }) => {
       if (socket && orderId && currentOrder) {
         const userId = currentOrder?.userId?._id || currentOrder?.userId;
         if (userId) {
-          socket.emit('orderArrived', {
-            orderId,
+        socket.emit('orderArrived', {
+          orderId,
             userId,
-          });
+        });
         }
       }
       // Also send via API
       if (orderId) {
-        await api.post(`/orders/${orderId}/arrived-notification`);
+      await api.post(`/orders/${orderId}/arrived-notification`);
       }
     } catch (error) {
       console.error('Error sending arrival notification:', error);
@@ -804,6 +879,15 @@ const OrderTrackingScreen = ({ route, navigation }) => {
     (step) => step.key === (currentOrder?.status || 'pending')
   );
 
+  // Calculate progress for progress bar (0-100)
+  const calculateProgress = () => {
+    if (!currentOrder) return 0;
+    const statusSteps = ['pending', 'accepted', 'preparing', 'ready', 'out_for_delivery', 'delivered'];
+    const currentIndex = statusSteps.indexOf(currentOrder.status);
+    if (currentIndex === -1) return 0;
+    return ((currentIndex + 1) / statusSteps.length) * 100;
+  };
+
   // Determine what to show on map based on role and order status
   const getTargetLocation = () => {
     if (isDeliveryPartner) {
@@ -822,12 +906,20 @@ const OrderTrackingScreen = ({ route, navigation }) => {
   };
 
   const targetLocation = getTargetLocation();
+  const vendorLocation =
+    currentOrder?.vendorId?.vendorInfo?.latitude && currentOrder?.vendorId?.vendorInfo?.longitude
+      ? {
+          latitude: currentOrder.vendorId.vendorInfo.latitude,
+          longitude: currentOrder.vendorId.vendorInfo.longitude,
+        }
+      : null;
+  const effectiveRestaurantLocation = restaurantLocation || vendorLocation;
   // Always show map for delivery partner, show for customer when order is out for delivery
   const showMap = isDeliveryPartner 
-    ? true // Always show map for delivery partner
-    : (currentOrder?.status === 'out_for_delivery'); // Show map when out for delivery, even if driver location not yet received
+    ? true
+    : currentOrder?.status === 'out_for_delivery';
   
-  const initialRegion = targetLocation || currentLocation || {
+  const initialRegion = targetLocation || currentLocation || effectiveRestaurantLocation || {
     latitude: 28.6139,
     longitude: 77.2090,
     latitudeDelta: 0.01,
@@ -862,6 +954,7 @@ const OrderTrackingScreen = ({ route, navigation }) => {
       {showMap && (
         <View style={styles.mapContainer}>
           <MapView
+            provider={PROVIDER_GOOGLE}
             ref={mapRef}
             style={styles.map}
             initialRegion={{
@@ -929,28 +1022,18 @@ const OrderTrackingScreen = ({ route, navigation }) => {
                   </Marker>
                 )}
                 {/* Route from driver to customer (only when tracking is active and order is out for delivery) */}
-                {isTracking && currentLocation && customerLocation && currentOrder.status === 'out_for_delivery' && (
+                {isTracking && currentLocation && customerLocation && currentOrder.status === 'out_for_delivery' && path.length > 2 && (
                   <Polyline
-                    coordinates={[
-                      {
-                        latitude: currentLocation.latitude,
-                        longitude: currentLocation.longitude,
-                      },
-                      {
-                        latitude: customerLocation.latitude,
-                        longitude: customerLocation.longitude,
-                      },
-                    ]}
+                    coordinates={path}
                     strokeColor="#14A800"
                     strokeWidth={4}
-                    lineDashPattern={[10, 5]}
                   />
                 )}
               </>
             ) : (
               <>
                 {/* Customer view */}
-                {driverLocation && (
+                {currentOrder.status === 'out_for_delivery' && driverLocation && (
                   <Marker.Animated
                     coordinate={driverAnimatedRegion}
                     title="Driver"
@@ -975,127 +1058,110 @@ const OrderTrackingScreen = ({ route, navigation }) => {
                     </View>
                   </Marker>
                 )}
+                {effectiveRestaurantLocation &&
+                  currentOrder.status !== 'out_for_delivery' &&
+                  currentOrder.status !== 'delivered' && (
+                    <Marker
+                      coordinate={effectiveRestaurantLocation}
+                      title="Restaurant"
+                      description="Pickup Location"
+                    >
+                      <View style={styles.restaurantMarker}>
+                        <Ionicons name="storefront" size={22} color="#fff" />
+                    </View>
+                  </Marker>
+                )}
                 {/* Route from driver to customer (only when order is out for delivery) */}
-                {driverRoute?.coordinates?.length &&
-                  currentOrder.status === 'out_for_delivery' && (
-                    <Polyline
-                      coordinates={driverRoute.coordinates}
-                      strokeColor="#14A800"
-                      strokeWidth={5}
-                    />
-                  )}
+                {path.length > 2 && currentOrder.status === 'out_for_delivery' && (
+                  <Polyline
+                    coordinates={path}
+                    strokeColor="#14A800"
+                    strokeWidth={5}
+                  />
+                )}
               </>
             )}
           </MapView>
-          {isDeliveryPartner && (
-            <View style={styles.mapOverlay}>
-              <View style={styles.driverInfoCard}>
-                <Ionicons
-                  name={isTracking ? 'radio-button-on' : 'radio-button-off'}
-                  size={24}
-                  color={isTracking ? '#14A800' : '#999'}
-                />
-                <View style={styles.driverInfoText}>
-                  <Text style={styles.driverInfoTitle}>
-                    {isTracking ? 'Tracking Active' : 'Tracking Inactive'}
-                  </Text>
-                  {currentLocation && isTracking ? (
-                    <Text style={styles.driverInfoSubtitle}>
-                      {currentLocation.speed ? `Speed: ${Math.round(currentLocation.speed * 3.6)} km/h` : 'Location updating...'}
-                    </Text>
-                  ) : (
-                    <Text style={styles.driverInfoSubtitle}>
-                      {currentOrder.status === 'out_for_delivery' ? 'Delivering to Customer' : 'Heading to Restaurant'}
-                    </Text>
-                  )}
-                  {!isTracking && (
+          
+          {/* Re-center Button - Only for customer view */}
+          {!isDeliveryPartner && driverLocation && customerLocation && (
                     <TouchableOpacity
-                      style={styles.startTrackingButton}
-                      onPress={startDeliveryTracking}
+              style={styles.recenterButton}
+              onPress={() => {
+                if (mapRef.current && driverLocation && customerLocation) {
+                  mapRef.current.fitToCoordinates(
+                    [
+                      { latitude: driverLocation.latitude, longitude: driverLocation.longitude },
+                      { latitude: customerLocation.latitude, longitude: customerLocation.longitude },
+                    ],
+                    { edgePadding: { top: 100, right: 50, bottom: 200, left: 50 }, animated: true }
+                  );
+                }
+              }}
                     >
-                      <Text style={styles.startTrackingButtonText}>Start Tracking</Text>
+              <Ionicons name="locate" size={18} color="#14A800" />
+              <Text style={styles.recenterText}>Re-centre</Text>
                     </TouchableOpacity>
                   )}
-                </View>
-              </View>
             </View>
           )}
-          {!isDeliveryPartner && currentOrder.status === 'out_for_delivery' && (
-            <View style={styles.mapOverlay}>
-              <View style={styles.customerTrackingCard}>
-                <View style={styles.customerTrackingHeader}>
-                  <View>
-                    <Text style={styles.customerTrackingLabel}>Your delivery is on the way</Text>
-                    <Text style={styles.customerTrackingSubLabel}>
-                      {driverRoute?.durationText || 'ETA updating...'}
-                    </Text>
-                  </View>
-                  <View style={styles.customerStatusPill}>
-                    <Ionicons name="bicycle" size={16} color="#10B981" />
-                    <Text style={styles.customerStatusText}>Live</Text>
-                  </View>
-                </View>
 
-                <View style={styles.customerRouteRow}>
-                  <View style={styles.customerRouteStat}>
-                    <Ionicons name="navigate-outline" size={18} color="#0F172A" />
-                    <Text style={styles.customerRouteValue}>
-                      {driverRoute?.distanceText || '--'}
-                    </Text>
-                    <Text style={styles.customerRouteLabel}>Distance</Text>
-                  </View>
-                  <View style={styles.customerRouteStat}>
-                    <Ionicons name="time-outline" size={18} color="#0F172A" />
-                    <Text style={styles.customerRouteValue}>
-                      {driverRoute?.durationText || '--'}
-                    </Text>
-                    <Text style={styles.customerRouteLabel}>ETA</Text>
-                  </View>
-                  <View style={styles.customerRouteStat}>
-                    <Ionicons name="speedometer-outline" size={18} color="#0F172A" />
-                    <Text style={styles.customerRouteValue}>
-                      {driverLocation?.speed
-                        ? `${Math.round(driverLocation.speed * 3.6)} km/h`
-                        : '0 km/h'}
-                    </Text>
-                    <Text style={styles.customerRouteLabel}>Speed</Text>
-                  </View>
-                </View>
-
-                <View style={styles.customerRouteActions}>
-                  <TouchableOpacity
-                    style={styles.customerRouteButton}
-                    onPress={() => {
-                      if (driverLocation && customerLocation && mapRef.current) {
-                        mapRef.current.fitToCoordinates(
-                          [
-                            {
-                              latitude: driverLocation.latitude,
-                              longitude: driverLocation.longitude,
-                            },
-                            {
-                              latitude: customerLocation.latitude,
-                              longitude: customerLocation.longitude,
-                            },
-                          ],
-                          {
-                            edgePadding: { top: 80, right: 80, bottom: 80, left: 80 },
-                            animated: true,
-                          }
-                        );
-                      }
-                    }}
-                  >
-                    <Ionicons name="compass-outline" size={16} color="#0F172A" />
-                    <Text style={styles.customerRouteButtonText}>Focus Route</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
+      {/* Bottom Panel (40% height) - Only for customer view when order is out for delivery */}
+      {!isDeliveryPartner && currentOrder && currentOrder.status === 'out_for_delivery' && (
+        <View style={styles.bottomPanel}>
+          <ScrollView 
+            style={styles.bottomPanelScroll} 
+            contentContainerStyle={styles.bottomPanelContent}
+            showsVerticalScrollIndicator={false}
+          >
+            <DeliveryStatusCard
+              status={currentOrder.status}
+              eta={eta || '12 min'}
+              distance={distance || '2.6 km'}
+              progress={calculateProgress()}
+            />
+            
+            {assignedPartner ? (
+              <DeliveryPartnerCard
+                partner={assignedPartner}
+                onCall={(err) => {
+                  if (err) {
+                    Alert.alert('Error', 'Unable to make phone call');
+                  }
+                }}
+                onMessage={() => {
+                  const partnerPhone = assignedPartner.phone || assignedPartner.deliveryInfo?.phone;
+                  console.log('💬 Opening chat with delivery partner:', { 
+                    partnerName: assignedPartner.name,
+                    partnerPhone,
+                    partnerImage: assignedPartner.profilePicture || assignedPartner.deliveryInfo?.profileImage
+                  });
+                  
+                  navigation.navigate('Chat', {
+                    orderId: currentOrder._id,
+                    partnerName: assignedPartner.name,
+                    partnerImage: assignedPartner.profilePicture || assignedPartner.deliveryInfo?.profileImage,
+                    partnerId: assignedPartner._id || assignedPartner.id,
+                    partnerPhone,
+                  });
+                }}
+              />
+            ) : (
+              <View style={styles.partnerPlaceholder}>
+                <Text style={styles.partnerPlaceholderText}>Delivery partner will be assigned soon</Text>
             </View>
           )}
+            
+            <DeliveryAddressCard
+              address={currentOrder?.deliveryAddress || currentOrder?.deliveryLocation?.address}
+              phone={currentOrder?.deliveryPhone}
+            />
+          </ScrollView>
         </View>
       )}
 
+      {/* Order Details ScrollView - Only show when not in delivery tracking mode */}
+      {(!showMap || isDeliveryPartner || currentOrder?.status !== 'out_for_delivery') && (
       <ScrollView style={styles.scrollView} showsVerticalScrollIndicator={false}>
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Order Status</Text>
@@ -1152,7 +1218,7 @@ const OrderTrackingScreen = ({ route, navigation }) => {
               <Text style={styles.itemPrice}>
                 ${((item?.price || 0) * (item?.quantity || 0)).toFixed(2)}
               </Text>
-            </View>
+          </View>
           ))
         ) : (
           <Text style={styles.infoText}>No items found</Text>
@@ -1189,6 +1255,7 @@ const OrderTrackingScreen = ({ route, navigation }) => {
           )}
       </View>
     </ScrollView>
+      )}
 
       {!isDeliveryPartner && (
         <CustomModal
@@ -1277,6 +1344,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
+  routeWarningBar: {
+    backgroundColor: '#FDE68A',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    alignItems: 'center',
+  },
+  routeWarningText: {
+    color: '#92400E',
+    fontWeight: '600',
+    fontSize: 13,
+  },
   backButton: {
     padding: 5,
   },
@@ -1316,11 +1394,63 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   mapContainer: {
-    height: 300,
+    height: '60%', // 60% screen height as per requirements
     width: '100%',
   },
   map: {
+    width: '100%',
+    height: '100%',
+  },
+  recenterButton: {
+    position: 'absolute',
+    bottom: 20,
+    left: 16,
+    backgroundColor: '#fff',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 20,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.2,
+    shadowRadius: 4,
+    elevation: 4,
+    gap: 6,
+  },
+  recenterText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#14A800',
+  },
+  bottomPanel: {
+    height: '40%', // 40% screen height for bottom panel
+    width: '100%',
+    backgroundColor: '#f5f5f5',
+  },
+  bottomPanelScroll: {
     flex: 1,
+  },
+  bottomPanelContent: {
+    padding: 16,
+    paddingBottom: 32,
+  },
+  partnerPlaceholder: {
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    padding: 16,
+    marginBottom: 12,
+    alignItems: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  partnerPlaceholderText: {
+    fontSize: 14,
+    color: '#64748B',
+    fontStyle: 'italic',
   },
   mapOverlay: {
     position: 'absolute',
@@ -1462,6 +1592,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderWidth: 3,
     borderColor: '#fff',
+  },
+  panel: {
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    backgroundColor: '#f5f5f5',
   },
   scrollView: {
     flex: 1,

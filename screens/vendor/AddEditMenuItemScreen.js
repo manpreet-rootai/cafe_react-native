@@ -18,6 +18,7 @@ import SafeImage from '../../components/SafeImage';
 import { COLORS, SPACING, RADIUS, SHADOWS } from '../../constants/theme';
 
 const AddEditMenuItemScreen = ({ route, navigation }) => {
+  const imageMediaType = ImagePicker.MediaType ? ImagePicker.MediaType.Images : ImagePicker.MediaTypeOptions.Images;
   const { itemId } = route.params || {};
   const [loading, setLoading] = useState(false);
   const [categoriesLoading, setCategoriesLoading] = useState(false);
@@ -84,7 +85,7 @@ const AddEditMenuItemScreen = ({ route, navigation }) => {
 
   const pickImage = async () => {
     const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      mediaTypes: imageMediaType,
       allowsEditing: true,
       aspect: [1, 1],
       quality: 0.8,
@@ -556,4 +557,3 @@ const styles = StyleSheet.create({
 });
 
 export default AddEditMenuItemScreen;
-

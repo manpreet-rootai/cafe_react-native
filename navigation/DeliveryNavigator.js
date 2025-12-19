@@ -6,6 +6,7 @@ import { Ionicons } from '@expo/vector-icons';
 import DeliveryOrdersScreen from '../screens/delivery/OrdersScreen';
 import DeliveryOrderDetailScreen from '../screens/delivery/OrderDetailScreen';
 import DriverTrackingScreen from '../screens/delivery/DriverTrackingScreen';
+import DeliveryChatScreen from '../screens/delivery/ChatScreen';
 import DeliveryProfileScreen from '../screens/delivery/ProfileScreen';
 
 const Stack = createStackNavigator();
@@ -23,6 +24,7 @@ const OrdersStack = () => (
         title: 'Track Delivery'
       }} 
     />
+    <Stack.Screen name="Chat" component={DeliveryChatScreen} options={{ headerShown: false }} />
   </Stack.Navigator>
 );
 

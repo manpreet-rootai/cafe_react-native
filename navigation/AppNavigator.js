@@ -3,6 +3,7 @@ import { NavigationContainer } from '@react-navigation/native';
 import { createStackNavigator } from '@react-navigation/stack';
 import { useSelector, useDispatch } from 'react-redux';
 import { setCredentials, setAuthReady } from '../redux/slices/authSlice';
+import { applyAuthorizationHeader } from '../config/api';
 
 // Lazy load SecureStore to avoid early native module access
 let SecureStore = null;
@@ -42,6 +43,7 @@ const AppNavigator = () => {
         const userStr = await SecureStore.getItemAsync('user');
         
         if (token && userStr) {
+          applyAuthorizationHeader(token);
           const user = JSON.parse(userStr);
           // Ensure _id is set (map id to _id if needed)
           if (user && !user._id && user.id) {

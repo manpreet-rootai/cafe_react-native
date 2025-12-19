@@ -33,7 +33,9 @@ const UserManagementScreen = () => {
   const [loading, setLoading] = useState(false);
   const [selectedRole, setSelectedRole] = useState('all');
   const [viewModalVisible, setViewModalVisible] = useState(false);
+  const [fullDetailsModalVisible, setFullDetailsModalVisible] = useState(false);
   const [selectedUser, setSelectedUser] = useState(null);
+  const [fullDetailsLoading, setFullDetailsLoading] = useState(false);
 
   const loadUsers = async (role = selectedRole) => {
     setLoading(true);
@@ -116,11 +118,27 @@ const truncate = (value, length = 28) => {
 const renderUser = ({ item }) => {
     if (!item) return null;
     
-    const avatarSource =
-      item.role === 'vendor'
-        ? item.vendorInfo?.profileImage || item.profilePicture
-        : item.profilePicture;
+    // Get avatar source - prioritize profilePicture, then role-specific images
+    let avatarSource = item.profilePicture;
+    if (item.role === 'vendor') {
+      avatarSource = item.vendorInfo?.profileImage || item.profilePicture;
+    } else if (item.role === 'delivery_partner') {
+      avatarSource = item.profilePicture || item.deliveryInfo?.profileImage;
+    }
+    
     const initials = item.name?.charAt(0)?.toUpperCase() || 'U';
+    
+    // Get rating based on role
+    const rating = item.role === 'vendor' 
+      ? item.vendorInfo?.rating 
+      : item.role === 'delivery_partner' 
+        ? item.deliveryInfo?.rating 
+        : null;
+    const ratingCount = item.role === 'vendor'
+      ? item.vendorInfo?.ratingCount
+      : item.role === 'delivery_partner'
+        ? item.deliveryInfo?.ratingCount
+        : null;
 
     return (
     <View style={styles.userCard}>
@@ -153,6 +171,14 @@ const renderUser = ({ item }) => {
           {item.email}
         </Text>
         <Text style={styles.userRole}>{roleLabel(item.role)}</Text>
+        {rating && (
+          <View style={styles.ratingRow}>
+            <Ionicons name="star" size={14} color="#FFB800" />
+            <Text style={styles.ratingText}>
+              {rating.toFixed(1)}/5.0 ({ratingCount || 0} {item.role === 'vendor' ? 'orders' : 'deliveries'})
+            </Text>
+          </View>
+        )}
       </View>
       <View style={styles.actionsColumn}>
         <TouchableOpacity
@@ -176,7 +202,7 @@ const renderUser = ({ item }) => {
   );
   };
 
-const InfoRow = ({ icon, label, value, multiline = false }) => (
+const InfoRow = ({ icon, label, value, multiline = false, valueStyle }) => (
     <View style={styles.modalInfoRow}>
       <View style={styles.modalInfoIconWrap}>
         <Ionicons name={icon} size={20} color="#14A800" />
@@ -184,11 +210,11 @@ const InfoRow = ({ icon, label, value, multiline = false }) => (
       <View style={styles.modalInfoContent}>
         <Text style={styles.modalInfoLabel}>{label}</Text>
         <Text 
-          style={styles.modalInfoValue} 
+          style={[styles.modalInfoValue, valueStyle]} 
           numberOfLines={multiline ? 4 : 2} 
           ellipsizeMode="tail"
         >
-          {value || '—'}
+          {value === null || typeof value === 'undefined' ? '—' : value}
         </Text>
       </View>
     </View>
@@ -255,10 +281,93 @@ const InfoRow = ({ icon, label, value, multiline = false }) => (
         }
       />
 
+      {/* Preview Modal - Shows basic info */}
       <CustomModal
         visible={viewModalVisible}
         onClose={() => {
           setViewModalVisible(false);
+          setSelectedUser(null);
+        }}
+        title="User Preview"
+      >
+        {selectedUser && (
+          <View style={styles.previewModalContent}>
+            {/* Profile Picture */}
+            <View style={styles.previewAvatarContainer}>
+              {(() => {
+                const avatarSource = selectedUser.role === 'vendor'
+                  ? selectedUser.vendorInfo?.profileImage || selectedUser.profilePicture
+                  : selectedUser.role === 'delivery_partner'
+                    ? selectedUser.profilePicture || selectedUser.deliveryInfo?.profileImage
+                    : selectedUser.profilePicture;
+                const initials = selectedUser.name?.charAt(0)?.toUpperCase() || 'U';
+                
+                return avatarSource ? (
+                  <SafeImage
+                    source={avatarSource}
+                    style={styles.previewAvatarImage}
+                    placeholder={
+                      <View style={styles.previewAvatar}>
+                        <Text style={styles.previewAvatarText}>{initials}</Text>
+                      </View>
+                    }
+                  />
+                ) : (
+                  <View style={styles.previewAvatar}>
+                    <Text style={styles.previewAvatarText}>{initials}</Text>
+                  </View>
+                );
+              })()}
+            </View>
+
+            {/* Basic Info */}
+            <View style={styles.previewInfoSection}>
+              <Text style={styles.previewName}>{selectedUser.name || 'N/A'}</Text>
+              <View style={styles.previewDetailRow}>
+                <Ionicons name="mail-outline" size={16} color="#64748B" />
+                <Text style={styles.previewDetailText}>{selectedUser.email || 'N/A'}</Text>
+              </View>
+              <View style={styles.previewDetailRow}>
+                <Ionicons name="call-outline" size={16} color="#64748B" />
+                <Text style={styles.previewDetailText}>{selectedUser.phone || 'Not provided'}</Text>
+              </View>
+              <View style={styles.previewDetailRow}>
+                <Ionicons name="person-outline" size={16} color="#64748B" />
+                <Text style={styles.previewDetailText}>{roleLabel(selectedUser.role)}</Text>
+              </View>
+            </View>
+
+            {/* View Full Details Button */}
+            <TouchableOpacity
+              style={styles.viewFullDetailsButton}
+              onPress={async () => {
+                // Close preview modal and open full details modal while fetching live data
+                setViewModalVisible(false);
+                setFullDetailsModalVisible(true);
+                try {
+                  setFullDetailsLoading(true);
+                  const res = await api.get(`/admin/users/${selectedUser._id}`);
+                  if (res?.data?.data) setSelectedUser(res.data.data);
+                } catch (err) {
+                  console.error('Failed to fetch fresh user details:', err);
+                } finally {
+                  setFullDetailsLoading(false);
+                }
+              }}
+              activeOpacity={0.9}
+            >
+              <Text style={styles.viewFullDetailsButtonText}>View Full Details</Text>
+              <Ionicons name="arrow-forward" size={20} color="#fff" />
+            </TouchableOpacity>
+          </View>
+        )}
+      </CustomModal>
+
+      {/* Full Details Modal */}
+      <CustomModal
+        visible={fullDetailsModalVisible}
+        onClose={() => {
+          setFullDetailsModalVisible(false);
           setSelectedUser(null);
         }}
         title="User Details"
@@ -266,21 +375,50 @@ const InfoRow = ({ icon, label, value, multiline = false }) => (
         {selectedUser && (
           <ScrollView 
             showsVerticalScrollIndicator={false}
-            contentContainerStyle={styles.modalScrollContent}
+            contentContainerStyle={[styles.modalScrollContent, styles.modalFullContent]}
+            nestedScrollEnabled={true}
           >
-            <View style={styles.modalAvatarContainer}>
-              <View style={styles.modalAvatar}>
-                <Text style={styles.modalAvatarText}>
-                  {selectedUser.name?.charAt(0)?.toUpperCase() || 'U'}
-                </Text>
+            {/* Profile Header */}
+            {fullDetailsLoading && (
+              <View style={{ padding: 14, alignItems: 'center' }}>
+                <Text style={{ color: '#64748B' }}>Refreshing details…</Text>
               </View>
-              <Text style={styles.modalUserName}>{selectedUser.name}</Text>
-              <Text style={styles.modalUserEmail}>{selectedUser.email}</Text>
+            )}
+            <View style={styles.modalAvatarContainer}>
+              {(() => {
+                const avatarSource = selectedUser.role === 'vendor'
+                  ? selectedUser.vendorInfo?.profileImage || selectedUser.profilePicture
+                  : selectedUser.role === 'delivery_partner'
+                    ? selectedUser.profilePicture || selectedUser.deliveryInfo?.profileImage
+                    : selectedUser.profilePicture;
+                const initials = selectedUser.name?.charAt(0)?.toUpperCase() || 'U';
+                
+                return avatarSource ? (
+                  <SafeImage
+                    source={avatarSource}
+                    style={styles.modalAvatarImage}
+                    placeholder={
+              <View style={styles.modalAvatar}>
+                        <Text style={styles.modalAvatarText}>{initials}</Text>
+              </View>
+                    }
+                  />
+                ) : (
+                  <View style={styles.modalAvatar}>
+                    <Text style={styles.modalAvatarText}>{initials}</Text>
+                  </View>
+                );
+              })()}
+              <Text style={styles.modalUserName}>{selectedUser.name || 'N/A'}</Text>
+              <Text style={styles.modalUserEmail}>{selectedUser.email || 'N/A'}</Text>
             </View>
 
+            {/* Account Information */}
             <View style={styles.modalSection}>
               <View style={styles.modalSectionHeader}>
+                <View style={styles.modalSectionIcon}>
                 <Ionicons name="information-circle" size={20} color="#14A800" />
+                </View>
                 <Text style={styles.modalSectionTitle}>Account Information</Text>
               </View>
               <View style={styles.modalSectionContent}>
@@ -289,50 +427,217 @@ const InfoRow = ({ icon, label, value, multiline = false }) => (
                   icon={selectedUser.isEmailVerified ? 'shield-checkmark' : 'shield'}
                   label="Email Verification"
                   value={selectedUser.isEmailVerified ? 'Verified' : 'Pending'}
+                  valueStyle={selectedUser.isEmailVerified ? styles.verifiedBadge : styles.pendingBadge}
                 />
                 <InfoRow icon="person" label="Role" value={roleLabel(selectedUser.role)} />
                 <InfoRow
-                  icon="checkmark-circle"
+                  icon={selectedUser.isActive ? 'checkmark-circle' : 'close-circle'}
                   label="Status"
                   value={selectedUser.isActive ? 'Active' : 'Inactive'}
+                  valueStyle={selectedUser.isActive ? styles.activeBadge : styles.inactiveBadge}
                 />
+                {selectedUser.createdAt && (
+                  <InfoRow 
+                    icon="calendar" 
+                    label="Member Since" 
+                    value={new Date(selectedUser.createdAt).toLocaleDateString('en-US', { 
+                      year: 'numeric', 
+                      month: 'long', 
+                      day: 'numeric' 
+                    })} 
+                />
+                )}
+
+                {/* For customers, show total orders placed (safe fallbacks) */}
+                {selectedUser.role === 'customer' && (
+                  <InfoRow
+                    icon="cart"
+                    label="Total Orders Placed"
+                    value={
+                      selectedUser.orderCount ?? selectedUser.totalOrders ?? selectedUser.orders?.length ?? selectedUser.vendorInfo?.totalOrders ?? 0
+                    }
+                  />
+                )}
               </View>
             </View>
 
+            {/* Contact Information */}
             <View style={styles.modalSection}>
               <View style={styles.modalSectionHeader}>
+                <View style={styles.modalSectionIcon}>
                 <Ionicons name="call" size={20} color="#14A800" />
-                <Text style={styles.modalSectionTitle}>Contact</Text>
+                </View>
+                <Text style={styles.modalSectionTitle}>Contact Information</Text>
               </View>
               <View style={styles.modalSectionContent}>
-                <InfoRow icon="call" label="Phone" value={selectedUser.phone} />
-                <InfoRow icon="location" label="Address" value={selectedUser.address} multiline={true} />
+                <InfoRow icon="call" label="Phone" value={selectedUser.phone || 'Not provided'} />
+                <InfoRow icon="location" label="Address" value={selectedUser.address || selectedUser.location || 'Not provided'} multiline={true} />
+                {selectedUser.latitude && selectedUser.longitude && (
+                  <InfoRow 
+                    icon="map" 
+                    label="Coordinates" 
+                    value={`${selectedUser.latitude.toFixed(6)}, ${selectedUser.longitude.toFixed(6)}`} 
+                  />
+                )}
               </View>
             </View>
 
-            {selectedUser.vendorInfo && (
+            {/* Ratings Section */}
+            {(() => {
+              const isCustomer = selectedUser.role === 'customer';
+              const isVendor = selectedUser.role === 'vendor';
+              const isDelivery = selectedUser.role === 'delivery_partner';
+
+              // Customers: do NOT show Ratings & Performance (or vendor/delivery details) — show total orders instead
+              if (isCustomer) return null;
+
+              // Vendors: only show vendor rating (food/restaurant) — do not show delivery ratings
+              if (isVendor && selectedUser.vendorInfo?.rating) {
+                return (
+                  <View style={styles.modalSection}>
+                    <View style={styles.modalSectionHeader}>
+                      <View style={styles.modalSectionIcon}>
+                        <Ionicons name="star" size={20} color="#FFB800" />
+                      </View>
+                      <Text style={styles.modalSectionTitle}>Ratings & Performance</Text>
+                    </View>
+                    <View style={styles.modalSectionContent}>
+                      <View style={styles.ratingCard}>
+                        <View style={styles.ratingHeader}>
+                          <Ionicons name="star" size={24} color="#FFB800" />
+                          <Text style={styles.ratingValue}>
+                            {selectedUser.vendorInfo.rating.toFixed(1)}/5.0
+                          </Text>
+                        </View>
+                        <Text style={styles.ratingCount}>
+                          Based on {selectedUser.vendorInfo.ratingCount || 0} order{selectedUser.vendorInfo.ratingCount !== 1 ? 's' : ''}
+                        </Text>
+                      </View>
+                    </View>
+                  </View>
+                );
+              }
+
+              // Delivery partners: only show delivery-related rating (deliveries) — do not show vendor ratings
+              if (isDelivery && selectedUser.deliveryInfo?.rating) {
+                return (
+                  <View style={styles.modalSection}>
+                    <View style={styles.modalSectionHeader}>
+                      <View style={styles.modalSectionIcon}>
+                        <Ionicons name="star" size={20} color="#FFB800" />
+                      </View>
+                      <Text style={styles.modalSectionTitle}>Ratings & Performance</Text>
+                    </View>
+                    <View style={styles.modalSectionContent}>
+                      <View style={styles.ratingCard}>
+                        <View style={styles.ratingHeader}>
+                          <Ionicons name="bicycle" size={24} color="#14A800" />
+                          <Text style={styles.ratingValue}>
+                            {selectedUser.deliveryInfo.rating.toFixed(1)}/5.0
+                          </Text>
+                        </View>
+                        <Text style={styles.ratingCount}>
+                          Based on {selectedUser.deliveryInfo.ratingCount || 0} deliver{selectedUser.deliveryInfo.ratingCount !== 1 ? 'ies' : 'y'}
+                        </Text>
+                      </View>
+                    </View>
+                  </View>
+                );
+              }
+
+              return null;
+            })()}
+            
+
+            {/* Restaurant Information */}
+            {selectedUser.vendorInfo && selectedUser.role === 'vendor' && (
               <View style={styles.modalSection}>
                 <View style={styles.modalSectionHeader}>
+                  <View style={styles.modalSectionIcon}>
                   <Ionicons name="restaurant" size={20} color="#14A800" />
-                  <Text style={styles.modalSectionTitle}>Restaurant Info</Text>
+                  </View>
+                  <Text style={styles.modalSectionTitle}>Restaurant Information</Text>
                 </View>
                 <View style={styles.modalSectionContent}>
-                  <InfoRow icon="storefront" label="Cafe Name" value={selectedUser.vendorInfo?.cafeName} />
-                  <InfoRow icon="location" label="Location" value={selectedUser.vendorInfo?.location} multiline={true} />
+                  <InfoRow icon="storefront" label="Cafe Name" value={selectedUser.vendorInfo?.cafeName || 'Not set'} />
+                  <InfoRow icon="location" label="Location" value={selectedUser.vendorInfo?.location || 'Not set'} multiline={true} />
+                  {selectedUser.vendorInfo?.cuisines && selectedUser.vendorInfo.cuisines.length > 0 && (
+                    <InfoRow 
+                      icon="restaurant" 
+                      label="Cuisines" 
+                      value={selectedUser.vendorInfo.cuisines.join(', ')} 
+                      multiline={true}
+                    />
+                  )}
+                  {selectedUser.vendorInfo?.priceForOne && (
+                    <InfoRow 
+                      icon="cash" 
+                      label="Price for One" 
+                      value={`$${selectedUser.vendorInfo.priceForOne.toFixed(2)}`} 
+                    />
+                  )}
+                  {selectedUser.vendorInfo?.averageDeliveryTime && (
+                    <InfoRow 
+                      icon="time" 
+                      label="Average Delivery Time" 
+                      value={selectedUser.vendorInfo.averageDeliveryTime} 
+                    />
+                  )}
+                  <InfoRow
+                    icon={selectedUser.vendorInfo?.isOpen ? 'lock-open' : 'lock-closed'}
+                    label="Restaurant Status"
+                    value={selectedUser.vendorInfo?.isOpen ? 'Open' : 'Closed'}
+                    valueStyle={selectedUser.vendorInfo?.isOpen ? styles.openBadge : styles.closedBadge}
+                  />
                 </View>
               </View>
             )}
 
-            <View style={styles.modalActions}>
-              <ActionButton
-                label="View Full Details"
-                icon="arrow-forward"
-                onPress={() => {
-                  setViewModalVisible(false);
-                  navigation.navigate('UserDetails', { user: selectedUser });
-                }}
+            {/* Delivery Partner Information */}
+            {selectedUser.deliveryInfo && selectedUser.role === 'delivery_partner' && (
+              <View style={styles.modalSection}>
+                <View style={styles.modalSectionHeader}>
+                  <View style={styles.modalSectionIcon}>
+                    <Ionicons name="bicycle" size={20} color="#14A800" />
+                  </View>
+                  <Text style={styles.modalSectionTitle}>Delivery Partner Information</Text>
+                </View>
+                <View style={styles.modalSectionContent}>
+                  {selectedUser.deliveryInfo?.vehicleType && (
+                    <InfoRow icon="car" label="Vehicle Type" value={selectedUser.deliveryInfo.vehicleType} />
+                  )}
+                  {selectedUser.deliveryInfo?.vehicleNumber && (
+                    <InfoRow icon="card" label="Vehicle Number" value={selectedUser.deliveryInfo.vehicleNumber} />
+                  )}
+                  {selectedUser.deliveryInfo?.licenseNumber && (
+                    <InfoRow icon="id-card" label="License Number" value={selectedUser.deliveryInfo.licenseNumber} />
+                  )}
+                  {selectedUser.deliveryInfo?.serviceRadius && (
+                    <InfoRow 
+                      icon="navigate-circle" 
+                      label="Service Radius" 
+                      value={`${selectedUser.deliveryInfo.serviceRadius} km`} 
+                    />
+                  )}
+                  {selectedUser.deliveryInfo?.bio && (
+                    <InfoRow icon="document-text" label="Bio" value={selectedUser.deliveryInfo.bio} multiline={true} />
+                  )}
+                  <InfoRow
+                    icon={selectedUser.deliveryInfo?.isAvailable ? 'radio-button-on' : 'radio-button-off'}
+                    label="Availability"
+                    value={selectedUser.deliveryInfo?.isAvailable ? 'Online' : 'Offline'}
+                    valueStyle={selectedUser.deliveryInfo?.isAvailable ? styles.onlineBadge : styles.offlineBadge}
+                  />
+                  {selectedUser.deliveryInfo?.lastOnline && (
+                    <InfoRow 
+                      icon="time" 
+                      label="Last Online" 
+                      value={new Date(selectedUser.deliveryInfo.lastOnline).toLocaleString()} 
               />
+                  )}
             </View>
+              </View>
+            )}
           </ScrollView>
         )}
       </CustomModal>
@@ -483,6 +788,17 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
   },
+  ratingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 4,
+    gap: 4,
+  },
+  ratingText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#0F172A',
+  },
   badge: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -552,38 +868,56 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     paddingHorizontal: 20,
   },
+  modalScrollContent: {
+    paddingBottom: 24,
+  },
+  modalFullContent: {
+    paddingHorizontal: 20,
+    paddingTop: 18,
+    paddingBottom: 36,
+    flexGrow: 1,
+  },
   modalAvatarContainer: {
     alignItems: 'center',
-    marginBottom: 28,
-    paddingBottom: 24,
+    marginBottom: 32,
+    paddingBottom: 28,
     borderBottomWidth: 1,
-    borderBottomColor: '#E2E8F0',
+    borderBottomColor: '#F1F5F9',
   },
   modalAvatar: {
-    width: 96,
-    height: 96,
-    borderRadius: 48,
+    width: 100,
+    height: 100,
+    borderRadius: 50,
     backgroundColor: '#DCFCE7',
     justifyContent: 'center',
     alignItems: 'center',
-    marginBottom: 16,
+    marginBottom: 18,
+    borderWidth: 3,
+    borderColor: '#14A800',
     shadowColor: '#14A800',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.1,
-    shadowRadius: 8,
-    elevation: 4,
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.15,
+    shadowRadius: 12,
+    elevation: 6,
+  },
+  modalAvatarImage: {
+    width: 100,
+    height: 100,
+    borderRadius: 50,
+    borderWidth: 3,
+    borderColor: '#14A800',
   },
   modalAvatarText: {
     color: '#14A800',
-    fontSize: 36,
+    fontSize: 40,
     fontWeight: '800',
   },
   modalUserName: {
-    fontSize: 22,
+    fontSize: 24,
     fontWeight: '700',
     color: '#0F172A',
-    marginBottom: 6,
-    letterSpacing: 0.3,
+    marginBottom: 8,
+    letterSpacing: -0.5,
   },
   modalUserEmail: {
     fontSize: 15,
@@ -591,27 +925,37 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   modalSection: {
-    marginBottom: 24,
-    backgroundColor: '#F8FAFC',
-    borderRadius: 16,
-    padding: 16,
+    marginBottom: 20,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    padding: 20,
+    borderWidth: 1,
+    borderColor: '#F1F5F9',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
+    shadowOpacity: 0.04,
     shadowRadius: 8,
     elevation: 2,
   },
   modalSectionHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 16,
-    gap: 8,
+    marginBottom: 18,
+    gap: 10,
+  },
+  modalSectionIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: '#ECFDF5',
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   modalSectionTitle: {
-    fontSize: 17,
+    fontSize: 18,
     fontWeight: '700',
     color: '#0F172A',
-    letterSpacing: 0.2,
+    letterSpacing: -0.3,
   },
   modalSectionContent: {
     gap: 0,
@@ -619,26 +963,21 @@ const styles = StyleSheet.create({
   modalInfoRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    paddingVertical: 14,
+    paddingVertical: 16,
     paddingHorizontal: 4,
     borderBottomWidth: 1,
-    borderBottomColor: '#E8F0F5',
+    borderBottomColor: '#F1F5F9',
   },
   modalInfoIconWrap: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
-    backgroundColor: '#E8F5E9',
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: '#ECFDF5',
     justifyContent: 'center',
     alignItems: 'center',
     marginRight: 16,
     marginTop: 2,
     flexShrink: 0,
-    shadowColor: '#14A800',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.08,
-    shadowRadius: 4,
-    elevation: 2,
   },
   modalInfoContent: {
     flex: 1,
@@ -649,23 +988,155 @@ const styles = StyleSheet.create({
     color: '#64748B',
     fontSize: 13,
     fontWeight: '600',
-    marginBottom: 6,
+    marginBottom: 8,
     letterSpacing: 0.1,
+    textTransform: 'uppercase',
   },
   modalInfoValue: {
     color: '#0F172A',
     fontSize: 16,
     fontWeight: '600',
-    lineHeight: 22,
+    lineHeight: 24,
     flexShrink: 1,
   },
-  modalActions: {
-    marginTop: 20,
+  ratingCard: {
+    backgroundColor: '#FFF9E6',
+    borderRadius: 14,
+    padding: 16,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+  },
+  ratingHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
     marginBottom: 8,
   },
-  modalScrollContent: {
-    paddingBottom: 24,
-    flexGrow: 1,
+  ratingValue: {
+    fontSize: 20,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  ratingCount: {
+    fontSize: 13,
+    color: '#64748B',
+    fontWeight: '500',
+  },
+  modalActions: {
+    marginTop: 12,
+    gap: 12,
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+  },
+  verifiedBadge: {
+    color: '#22C55E',
+    fontWeight: '700',
+  },
+  pendingBadge: {
+    color: '#F97316',
+    fontWeight: '700',
+  },
+  activeBadge: {
+    color: '#22C55E',
+    fontWeight: '700',
+  },
+  inactiveBadge: {
+    color: '#EF4444',
+    fontWeight: '700',
+  },
+  openBadge: {
+    color: '#22C55E',
+    fontWeight: '700',
+  },
+  closedBadge: {
+    color: '#EF4444',
+    fontWeight: '700',
+  },
+  onlineBadge: {
+    color: '#22C55E',
+    fontWeight: '700',
+  },
+  offlineBadge: {
+    color: '#64748B',
+    fontWeight: '700',
+  },
+  previewModalContent: {
+    padding: 20,
+    alignItems: 'center',
+  },
+  previewAvatarContainer: {
+    marginBottom: 20,
+  },
+  previewAvatar: {
+    width: 80,
+    height: 80,
+    borderRadius: 40,
+    backgroundColor: '#DCFCE7',
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 2,
+    borderColor: '#14A800',
+  },
+  previewAvatarImage: {
+    width: 80,
+    height: 80,
+    borderRadius: 40,
+    borderWidth: 2,
+    borderColor: '#14A800',
+  },
+  previewAvatarText: {
+    color: '#14A800',
+    fontSize: 32,
+    fontWeight: '800',
+  },
+  previewInfoSection: {
+    width: '100%',
+    marginBottom: 24,
+    gap: 12,
+  },
+  previewName: {
+    fontSize: 22,
+    fontWeight: '700',
+    color: '#0F172A',
+    textAlign: 'center',
+    marginBottom: 8,
+  },
+  previewDetailRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+  },
+  previewDetailText: {
+    fontSize: 15,
+    color: '#475569',
+    fontWeight: '500',
+    flex: 1,
+  },
+  viewFullDetailsButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#14A800',
+    paddingVertical: 14,
+    paddingHorizontal: 24,
+    borderRadius: 16,
+    width: '100%',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.08,
+    shadowRadius: 12,
+    elevation: 6,
+  },
+  viewFullDetailsButtonText: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '700',
   },
 });
 

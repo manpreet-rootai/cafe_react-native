@@ -7,7 +7,8 @@ import {
   ActivityIndicator,
   Alert,
 } from 'react-native';
-import MapView, { Marker, Polyline } from 'react-native-maps';
+import MapView, { Marker, Polyline, PROVIDER_GOOGLE } from 'react-native-maps';
+import { decodePolyline } from '../../services/directions';
 import { useDispatch, useSelector } from 'react-redux';
 import { fetchOrder } from '../../redux/slices/orderSlice';
 import { initializeSocket, getSocket } from '../../config/socket';
@@ -15,9 +16,7 @@ import * as Location from 'expo-location';
 import { Ionicons } from '@expo/vector-icons';
 
 const VendorLiveTrackingScreen = ({ route, navigation }) => {
-
-  const orderId = route?.params?.orderId ?? null;
-
+  const { orderId } = route.params;
   const dispatch = useDispatch();
   const { currentOrder, loading } = useSelector((state) => state.orders);
   const { user } = useSelector((state) => state.auth);
@@ -28,19 +27,11 @@ const VendorLiveTrackingScreen = ({ route, navigation }) => {
   const [driverLocation, setDriverLocation] = useState(null);
   const [customerLocation, setCustomerLocation] = useState(null);
   const [vendorLocation, setVendorLocation] = useState(null);
+  const [path, setPath] = useState([]);
+  const [routeWarning, setRouteWarning] = useState(null);
   const [socketConnected, setSocketConnected] = useState(false);
   const [sharingLocation, setSharingLocation] = useState(false);
 
-  // ✅ Handle invalid orderId
-  if (!orderId) {
-    return (
-      <View style={styles.centered}>
-        <Text>Invalid order ID</Text>
-      </View>
-    );
-  }
-
-  // ✅ Load order + connect socket
   useEffect(() => {
     dispatch(fetchOrder(orderId));
     initializeSocketConnection();
@@ -52,10 +43,10 @@ const VendorLiveTrackingScreen = ({ route, navigation }) => {
         socket.off('updateDriverLocation');
         socket.off('updateCustomerLocation');
         socket.off('updateVendorLocation');
+        socket.off('orderRouteUpdated');
         socket.off('connect');
         socket.off('disconnect');
       }
-
       if (vendorWatcher.current) {
         vendorWatcher.current.remove();
         vendorWatcher.current = null;
@@ -63,19 +54,16 @@ const VendorLiveTrackingScreen = ({ route, navigation }) => {
     };
   }, [orderId]);
 
-  // ✅ API Safe Socket Connection
   const initializeSocketConnection = () => {
     const socket = initializeSocket();
 
     if (!socket) {
-      console.warn('⚠️ Vendor socket init failed');
+      console.error('Vendor live tracking socket init failed');
       return;
     }
 
     socket.on('connect', () => {
-      console.log('✅ Vendor socket connected');
       setSocketConnected(true);
-
       if (user?._id && orderId) {
         socket.emit('joinOrderRoom', {
           role: 'vendor',
@@ -86,63 +74,80 @@ const VendorLiveTrackingScreen = ({ route, navigation }) => {
     });
 
     socket.on('disconnect', () => {
-      console.log('🔌 Vendor socket disconnected');
       setSocketConnected(false);
     });
 
     socket.on('updateDriverLocation', (data) => {
-      if (!data || !data.location || data.orderId !== orderId) return;
+      if (data.orderId === orderId) {
+        setDriverLocation({
+          latitude: data.location.latitude,
+          longitude: data.location.longitude,
+          heading: data.location.heading,
+          speed: data.location.speed,
+        });
+      }
+    });
 
-      const { latitude, longitude } = data.location;
-      if (!latitude || !longitude) return;
+    // Listen for route updates from server (road-following polyline)
+    socket.on('orderRouteUpdated', (data) => {
+      console.debug && console.debug('socket: orderRouteUpdated (vendor)', { orderId, hasPolyline: !!data?.polyline, coordsCount: data?.coordinates?.length || 0 });
+      if (!data) return;
+      try {
+        let coords = [];
+        if (Array.isArray(data.coordinates) && data.coordinates.length) {
+          coords = data.coordinates.map((p) => ({ latitude: p.latitude, longitude: p.longitude }));
+        } else if (data.polyline) {
+          coords = decodePolyline(data.polyline);
+        }
 
-      setDriverLocation({ latitude, longitude });
+        if (coords && coords.length > 2) setPath(coords);
+        // Save any warning from the server (REQUEST_DENIED, etc.) so it can be shown in UI
+        setRouteWarning(data.warning || null);
+      } catch (err) {
+        // ignore
+      }
     });
 
     socket.on('updateCustomerLocation', (data) => {
-      if (!data || !data.location || data.orderId !== orderId) return;
-
-      const { latitude, longitude } = data.location;
-      if (!latitude || !longitude) return;
-
-      setCustomerLocation({ latitude, longitude });
+      if (data.orderId === orderId) {
+        setCustomerLocation({
+          latitude: data.location.latitude,
+          longitude: data.location.longitude,
+        });
+      }
     });
 
     socket.on('updateVendorLocation', (data) => {
-      if (!data || !data.location || data.orderId !== orderId) return;
-
-      const { latitude, longitude } = data.location;
-      if (!latitude || !longitude) return;
-
-      setVendorLocation({ latitude, longitude });
+      if (data.orderId === orderId) {
+        setVendorLocation({
+          latitude: data.location.latitude,
+          longitude: data.location.longitude,
+        });
+      }
     });
   };
 
-  // ✅ Safe location permissions
   const requestLocationPermission = async () => {
-    const { status } = await Location.requestForegroundPermissionsAsync();
-    if (status !== 'granted') {
-      Alert.alert('Permission required', 'Enable location to share cafe location.');
+    try {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== 'granted') {
+        Alert.alert('Permission needed', 'Enable location to share live cafe position.');
+      }
+    } catch (err) {
+      console.warn('Vendor location permission error:', err);
     }
   };
 
-  // ✅ Start vendor location share
   const startSharingLocation = async () => {
-
-    if (!user?._id) {
-      Alert.alert("Error", "User not loaded yet.");
+    const { status } = await Location.requestForegroundPermissionsAsync();
+    if (status !== 'granted') {
+      Alert.alert('Permission needed', 'Enable location to share live cafe position.');
       return;
     }
 
     const socket = getSocket();
-    if (!socket || !socket.connected) {
-      Alert.alert("Error", "Socket not connected");
-      return;
-    }
-
-    const { status } = await Location.requestForegroundPermissionsAsync();
-    if (status !== 'granted') {
-      Alert.alert('Permission required', 'Please allow location access.');
+    if (!socket || !socket.connected || !user?._id) {
+      Alert.alert('Error', 'Unable to share location. Try again.');
       return;
     }
 
@@ -158,9 +163,6 @@ const VendorLiveTrackingScreen = ({ route, navigation }) => {
         timeInterval: 5000,
       },
       ({ coords }) => {
-
-        if (!coords?.latitude || !coords?.longitude) return;
-
         const update = {
           vendorId: user._id,
           orderId,
@@ -168,11 +170,7 @@ const VendorLiveTrackingScreen = ({ route, navigation }) => {
           longitude: coords.longitude,
         };
 
-        setVendorLocation({
-          latitude: coords.latitude,
-          longitude: coords.longitude,
-        });
-
+        setVendorLocation({ latitude: coords.latitude, longitude: coords.longitude });
         socket.emit('vendorLocation', update);
       }
     );
@@ -180,7 +178,6 @@ const VendorLiveTrackingScreen = ({ route, navigation }) => {
     setSharingLocation(true);
   };
 
-  // ✅ Stop sharing
   const stopSharingLocation = () => {
     if (vendorWatcher.current) {
       vendorWatcher.current.remove();
@@ -189,12 +186,10 @@ const VendorLiveTrackingScreen = ({ route, navigation }) => {
     setSharingLocation(false);
   };
 
-  // ✅ Loading Safe UI
-  if (loading || !currentOrder?._id) {
+  if (loading || !currentOrder) {
     return (
       <View style={styles.centered}>
         <ActivityIndicator size="large" color="#14A800" />
-        <Text>Loading tracking...</Text>
       </View>
     );
   }
@@ -209,28 +204,18 @@ const VendorLiveTrackingScreen = ({ route, navigation }) => {
       longitudeDelta: 0.03,
     };
 
-  const orderShortId = currentOrder?._id
-    ? currentOrder._id.slice(-6)
-    : "------";
-
-  const orderStatus = currentOrder?.status
-    ? currentOrder.status.replace('_', ' ').toUpperCase()
-    : "PROCESSING";
-
   return (
     <View style={styles.container}>
-      
-      {/* HEADER */}
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()}>
+        <TouchableOpacity style={styles.backButton} onPress={() => navigation.goBack()}>
           <Ionicons name="arrow-back" size={24} color="#fff" />
         </TouchableOpacity>
-
         <View style={styles.headerContent}>
-          <Text style={styles.orderTitle}>Order #{orderShortId}</Text>
-          <Text style={styles.orderSubtitle}>{orderStatus}</Text>
+          <Text style={styles.orderTitle}>Order #{currentOrder._id.slice(-6)}</Text>
+          <Text style={styles.orderSubtitle}>
+            {currentOrder.status.replace('_', ' ').toUpperCase()}
+          </Text>
         </View>
-
         {socketConnected && (
           <View style={styles.liveBadge}>
             <View style={styles.liveDot} />
@@ -239,179 +224,162 @@ const VendorLiveTrackingScreen = ({ route, navigation }) => {
         )}
       </View>
 
-      {/* MAP */}
+      {routeWarning && (
+        <View style={styles.routeWarningBar}>
+          <Text style={styles.routeWarningText}>{routeWarning}</Text>
+        </View>
+      )}
+
       <MapView
+        provider={PROVIDER_GOOGLE}
         ref={mapRef}
         style={styles.map}
         initialRegion={initialRegion}
+        showsUserLocation={false}
       >
-
-        {/* Driver Marker */}
         {driverLocation && (
-          <Marker coordinate={driverLocation} title="Driver">
+          <Marker
+            coordinate={{
+              latitude: driverLocation.latitude,
+              longitude: driverLocation.longitude,
+            }}
+            title="Driver"
+            description="Delivery partner"
+          >
             <View style={[styles.marker, styles.driverMarker]}>
               <Ionicons name="bicycle" size={26} color="#fff" />
             </View>
           </Marker>
         )}
 
-        {/* Customer Marker */}
         {customerLocation && (
-          <Marker coordinate={customerLocation} title="Customer">
+          <Marker
+            coordinate={{
+              latitude: customerLocation.latitude,
+              longitude: customerLocation.longitude,
+            }}
+            title="Customer"
+            description="Delivery address"
+          >
             <View style={[styles.marker, styles.customerMarker]}>
               <Ionicons name="pin" size={20} color="#fff" />
             </View>
           </Marker>
         )}
 
-        {/* Vendor Marker */}
         {vendorLocation && (
-          <Marker coordinate={vendorLocation} title="Cafe">
+          <Marker
+            coordinate={{
+              latitude: vendorLocation.latitude,
+              longitude: vendorLocation.longitude,
+            }}
+            title="Cafe"
+            description="Your current position"
+          >
             <View style={[styles.marker, styles.vendorMarker]}>
               <Ionicons name="cafe" size={22} color="#fff" />
             </View>
           </Marker>
         )}
 
-        {/* Route Line */}
-        {driverLocation && customerLocation && (
+        {path.length > 2 && (
           <Polyline
-            coordinates={[driverLocation, customerLocation]}
+            coordinates={path}
             strokeColor="#14A800"
             strokeWidth={3}
-            lineDashPattern={[5, 5]}
           />
         )}
       </MapView>
 
-      {/* INFO PANEL */}
       <View style={styles.infoPanel}>
         <View style={styles.infoRow}>
           <Ionicons name="location-outline" size={20} color="#14A800" />
-          <Text style={styles.infoValue}>
-            {currentOrder?.deliveryAddress || "N/A"}
-          </Text>
+          <Text style={styles.infoValue}>{currentOrder.deliveryAddress}</Text>
         </View>
 
         <View style={styles.infoRow}>
           <Ionicons name="call-outline" size={20} color="#14A800" />
-          <Text style={styles.infoValue}>
-            {currentOrder?.deliveryPhone || "N/A"}
-          </Text>
+          <Text style={styles.infoValue}>{currentOrder.deliveryPhone}</Text>
         </View>
 
-        {!sharingLocation ? (
-          <TouchableOpacity style={styles.shareButton} onPress={startSharingLocation}>
-            <Ionicons name="share-social" size={18} color="#fff" />
-            <Text style={styles.shareButtonText}>Share cafe location</Text>
-          </TouchableOpacity>
-        ) : (
-          <TouchableOpacity style={styles.stopButton} onPress={stopSharingLocation}>
-            <Ionicons name="pause-circle" size={18} color="#fff" />
-            <Text style={styles.shareButtonText}>Stop sharing</Text>
-          </TouchableOpacity>
-        )}
+        <View style={styles.buttonRow}>
+          {!sharingLocation ? (
+            <TouchableOpacity style={styles.shareButton} onPress={startSharingLocation}>
+              <Ionicons name="share-social" size={18} color="#fff" />
+              <Text style={styles.shareButtonText}>Share cafe location</Text>
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity style={styles.stopButton} onPress={stopSharingLocation}>
+              <Ionicons name="pause-circle" size={18} color="#fff" />
+              <Text style={styles.shareButtonText}>Stop sharing</Text>
+            </TouchableOpacity>
+          )}
+        </View>
       </View>
     </View>
   );
 };
 
-export default VendorLiveTrackingScreen;
-
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#F8FAFC' },
-  centered: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-
+  container: {
+    flex: 1,
+    backgroundColor: '#F8FAFC',
+  },
+  centered: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
   header: {
     backgroundColor: '#14A800',
     paddingTop: 50,
     paddingHorizontal: 20,
     paddingBottom: 20,
     flexDirection: 'row',
-    alignItems: 'center'
+    alignItems: 'center',
+    justifyContent: 'space-between',
   },
-
+  backButton: {
+    padding: 6,
+  },
   headerContent: {
-    marginLeft: 12,
-    flex: 1
+    flex: 1,
+    marginLeft: 10,
   },
-
   orderTitle: {
     color: '#fff',
     fontSize: 22,
     fontWeight: '700',
   },
-
   orderSubtitle: {
     color: 'rgba(255,255,255,0.85)',
     fontSize: 13,
-    marginTop: 4
+    fontWeight: '600',
+    marginTop: 4,
   },
-
   liveBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: 'rgba(255,255,255,0.18)',
-    padding: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     borderRadius: 16,
   },
-
   liveDot: {
     width: 8,
     height: 8,
-    backgroundColor: '#fff',
     borderRadius: 4,
-    marginRight: 6
+    backgroundColor: '#fff',
+    marginRight: 6,
   },
-
   liveText: {
     color: '#fff',
     fontSize: 12,
-    fontWeight: '600'
+    fontWeight: '600',
   },
-
-  map: { flex: 1 },
-
-  infoPanel: {
-    backgroundColor: '#fff',
-    padding: 20,
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    gap: 16,
-  },
-
-  infoRow: {
-    flexDirection: 'row',
-    gap: 10,
-    alignItems: 'center'
-  },
-
-  infoValue: {
+  map: {
     flex: 1,
-    fontSize: 15,
-    color: '#0F172A'
   },
-
-  shareButton: {
-    paddingVertical: 14,
-    borderRadius: 16,
-    backgroundColor: '#14A800',
-    alignItems: 'center'
-  },
-
-  stopButton: {
-    paddingVertical: 14,
-    borderRadius: 16,
-    backgroundColor: '#EF4444',
-    alignItems: 'center'
-  },
-
-  shareButtonText: {
-    color: '#fff',
-    fontSize: 15,
-    fontWeight: '700'
-  },
-
   marker: {
     width: 46,
     height: 46,
@@ -419,10 +387,74 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     borderWidth: 3,
-    borderColor: '#fff'
+    borderColor: '#fff',
   },
-
-  driverMarker: { backgroundColor: '#14A800' },
-  customerMarker: { backgroundColor: '#6366F1' },
-  vendorMarker: { backgroundColor: '#F97316' }
+  driverMarker: {
+    backgroundColor: '#14A800',
+  },
+  customerMarker: {
+    backgroundColor: '#6366F1',
+  },
+  vendorMarker: {
+    backgroundColor: '#F97316',
+  },
+  infoPanel: {
+    backgroundColor: '#fff',
+    padding: 20,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    gap: 16,
+  },
+  routeWarningBar: {
+    backgroundColor: '#FDE68A',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    alignItems: 'center',
+  },
+  routeWarningText: {
+    color: '#92400E',
+    fontWeight: '600',
+    fontSize: 13,
+  },
+  infoRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  infoValue: {
+    flex: 1,
+    color: '#0F172A',
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  buttonRow: {
+    marginTop: 6,
+  },
+  shareButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 14,
+    borderRadius: 16,
+    backgroundColor: '#14A800',
+  },
+  stopButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 14,
+    borderRadius: 16,
+    backgroundColor: '#EF4444',
+  },
+  shareButtonText: {
+    color: '#fff',
+    fontSize: 15,
+    fontWeight: '700',
+  },
 });
+
+export default VendorLiveTrackingScreen;
+
+
